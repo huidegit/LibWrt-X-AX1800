@@ -68,25 +68,15 @@ jobs:
             qemu-utils rsync scons squashfs-tools subversion swig texinfo uglifyjs upx-ucl unzip \
             vim wget xmlto xxd zlib1g-dev python3-setuptools
 
-      - name: 更新 feeds（上游 + 官方 iStore 源）
+      - name: 更新 feeds（上游 + 官方 iStore 源 + daeuniverse/honk）
         run: |
           set -eu
           # iStore 用官方源 linkease/istore（不是 kiddin9 的镜像）：只装四个包。
           # 官方那份 luci-app-store 没有 @(x86_64||aarch64) 架构限制，
           # 而 kiddin9 的副本有，且在本树上它的 Kconfig 符号完全没出现（run 41569582487）。
           cp feeds.conf.default feeds.conf
-          # PassWall：应用本体在 openwrt-passwall，它的 C 依赖（chinadns-ng / dns2socks /
-          # microsocks / tcping / lyaml）在 openwrt-passwall-packages。两个都加，交给下面的 -a 处理。
-          echo 'src-git passwall https://github.com/Openwrt-Passwall/openwrt-passwall.git' >> feeds.conf
-          echo 'src-git passwall_packages https://github.com/Openwrt-Passwall/openwrt-passwall-packages.git' >> feeds.conf
           ./scripts/feeds update -a
           ./scripts/feeds install -a
-          # luci feed（immortalwrt）自带 luci-app-passwall 26.10.29，feeds install 会优先装它，
-          # passwall feed 那份被跳过；原来只认 passwall 路径，run 42329397051 就死在这。
-          test -f package/feeds/luci/luci-app-passwall/Makefile \
-            || test -f package/feeds/passwall/luci-app-passwall/Makefile \
-            || { echo "::error::luci-app-passwall 没装上（哪个 feed 里都没有）"; exit 1; }
-          echo "[+] luci-app-passwall 来自: $(ls -d package/feeds/*/luci-app-passwall)"
           # nss_packages 的 git 型包从 codelinaro 拉源码，上游会重写历史，锁定的
           # PKG_MIRROR_HASH 对不上重新生成的归档（2026-11-08 qca-nss-drv 实测）。
           # 本地生成+本地校验，剥掉锁定哈希。
@@ -118,10 +108,24 @@ jobs:
           rm -rf package/luci-theme-argon package/luci-app-argon-config
           git init -q package/luci-theme-argon
           git -C package/luci-theme-argon remote add origin https://github.com/jerrykuku/luci-theme-argon.git
-          git -C package/luci-theme-argon fetch -q --depth 1 origin c6d63bd68aa9272e40c35cee5e615f45cc1e4eb0
+          git -C package/luci-theme-argon fetch -q --depth 1 origin 18aebbe2a76f1047a8fd5d1ff26bf7c0e7eb834d
           git -C package/luci-theme-argon checkout -q FETCH_HEAD
           test -f package/luci-theme-argon/Makefile
           grep -q 'PKG_VERSION:=3' package/luci-theme-argon/Makefile
+
+          # 4) honk + luci-app-honk + vmlinux-btf-builtin（官方 daeuniverse/openwrt-packages，pinned）
+          #    替换为预编译二进制 Makefile，免去在 CI 中维护 Rust nightly + bpf-linker
+          rm -rf package/daeuniverse
+          git init -q package/daeuniverse
+          git -C package/daeuniverse remote add origin https://github.com/daeuniverse/openwrt-packages.git
+          git -C package/daeuniverse fetch -q --depth 1 origin 2feceaca37f9f54754a95a574a86220f508854ac
+          git -C package/daeuniverse checkout -q FETCH_HEAD
+          rm -rf package/daeuniverse/dae package/daeuniverse/luci-app-dae package/daeuniverse/vmlinux-btf
+          cp -f ax1800/patches/honk-prebuilt.Makefile package/daeuniverse/honk/Makefile
+          test -f package/daeuniverse/honk/files/honk.init \
+            && test -f package/daeuniverse/luci-app-honk/Makefile \
+            && test -f package/daeuniverse/vmlinux-btf-builtin/Makefile \
+            || { echo "::error::daeuniverse honk 包不完整"; exit 1; }
 
       - name: 生成 .config
         env:
@@ -165,15 +169,14 @@ jobs:
 
           make defconfig
           echo "===== 生效的关键项 ====="
-          grep -E '^CONFIG_(TARGET_qualcommax_ipq60xx_DEVICE_jdcloud_re-ss-01|PACKAGE_luci-theme-argon|PACKAGE_luci-app-store|PACKAGE_luci-app-usteer|PACKAGE_luci-app-autoreboot|PACKAGE_kmod-nft-fullcone|KERNEL_DEBUG_INFO_BTF|KERNEL_XDP_SOCKETS|VERSION_REPO)' .config || true
+          grep -E '^CONFIG_(TARGET_qualcommax_ipq60xx_DEVICE_jdcloud_re-ss-01|PACKAGE_luci-theme-argon|PACKAGE_luci-app-store|PACKAGE_honk|PACKAGE_luci-app-honk|PACKAGE_tailscale|PACKAGE_luci-app-usteer|PACKAGE_luci-app-autoreboot|PACKAGE_kmod-nft-fullcone|KERNEL_DEBUG_INFO_BTF|KERNEL_XDP_SOCKETS|VERSION_REPO)' .config || true
           grep -q '^CONFIG_PACKAGE_luci-theme-argon=y$' .config \
             || { echo "::error::argon 3.x 没被选中（可能和 feed 里的包名冲突）"; exit 1; }
-          for s in kmod-nft-socket kmod-netlink-diag kmod-ipt-nat; do
+          for s in honk luci-app-honk vmlinux-btf-builtin tailscale \
+                   kmod-veth kmod-sched-bpf kmod-nft-queue kmod-nfnetlink-queue; do
             grep -q "^CONFIG_PACKAGE_$s=y$" .config \
-              || { echo "::error::$s 没被选中（PassWall 依赖它）"; exit 1; }
+              || { echo "::error::$s 没被选中（honk / Tailscale 依赖它）"; exit 1; }
           done
-          grep -q '^CONFIG_PACKAGE_luci-app-passwall=y$' .config \
-            || { echo "::error::luci-app-passwall 没被选中"; exit 1; }
           nkm=$(grep -c '^CONFIG_PACKAGE_kmod-.*=m$' .config || true)
           echo "ALL_KMODS 生效：$nkm 个 kmod 以 =m 参与编译"
           [ "$nkm" -gt 800 ] || { echo "::error::ALL_KMODS 没生效（只看到 $nkm 个 kmod=m）"; exit 1; }
@@ -274,7 +277,9 @@ jobs:
           man=$(ls bin/targets/qualcommax/ipq60xx/*jdcloud_re-ss-01.manifest | head -1)
           echo "manifest: $(wc -l < "$man") 个包"
           for p in luci-theme-argon luci-app-store luci-app-openclash luci-app-usteer \
+                   honk luci-app-honk vmlinux-btf-builtin tailscale \
                    luci-app-autoreboot luci-app-samba4 luci-app-diskman kmod-nft-fullcone \
+                   kmod-veth kmod-sched-bpf kmod-nft-queue kmod-nfnetlink-queue \
                    kmod-usb-storage kmod-fs-ntfs3 \
                    kmod-qca-nss-drv kmod-qca-nss-ecm ipq-wifi-jdcloud_re-ss-01 kmod-ath11k; do
             grep -q "^$p " "$man" || { echo "::error::固件里没有 $p"; exit 1; }

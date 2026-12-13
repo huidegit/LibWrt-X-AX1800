@@ -2,7 +2,7 @@
 # AX1800 Pro 首启配置（OpenWrt uci-defaults，只执行一次）
 #
 # 覆盖面：主机名/时区、LAN 地址、root 密码、IPv6、WAN（默认 DHCP，以后改 PPPoE）、
-#        全锥 NAT1、双频合一 WiFi（SSID CLI / WPA2+WPA3 混合 / 12345678）、主题。
+#        全锥 NAT1、Tailscale 接口与防火墙、双频合一 WiFi、主题。
 #
 # 注意：不要用 set -e —— uci 在某个 section 不存在时返回非零，会把整段掐断。
 
@@ -48,6 +48,11 @@ uci set network.lan.ip6assign='60' 2>/dev/null
 uci set network.lan.delegate='1' 2>/dev/null
 uci set network.wan.proto='dhcp' 2>/dev/null
 uci set network.wan6.proto='dhcpv6' 2>/dev/null
+
+# ---------- 3.5 Tailscale 接口（tailscale0，不配置协议，交由 tailscaled 托管）----------
+uci set network.tailscale='interface' 2>/dev/null
+uci set network.tailscale.proto='none' 2>/dev/null
+uci set network.tailscale.device='tailscale0' 2>/dev/null
 uci commit network
 
 # ---------- 4. IPv6：LAN 侧 RA + DHCPv6 ----------
@@ -61,7 +66,7 @@ uci add_list dhcp.lan.ra_flags='other-config' 2>/dev/null
 uci set dhcp.lan.ra_default='1' 2>/dev/null
 uci commit dhcp
 
-# ---------- 5. 全锥 NAT1 ----------
+# ---------- 5. 全锥 NAT1 与 Tailscale 防火墙 ----------
 # LibWrt 的 firewall4 带 fullcone 补丁，fullconenat-nft 提供 kmod-nft-fullcone。
 # IPv6 不走全锥（fullcone6=0），IPv4 打开即为 NAT1。
 uci set firewall.@defaults[0].fullcone='1' 2>/dev/null
@@ -69,6 +74,29 @@ uci set firewall.@defaults[0].fullcone6='0' 2>/dev/null
 # 代理要接管流量时不能开软件卸载，这里保持关闭（硬件加速由 NSS 负责）
 uci set firewall.@defaults[0].flow_offloading='0' 2>/dev/null
 uci set firewall.@defaults[0].flow_offloading_hw='0' 2>/dev/null
+
+# Tailscale 防火墙区域：允许 tailscale <-> lan 互访，以及 tailscale -> wan（Exit Node）
+uci set firewall.tailscale='zone' 2>/dev/null
+uci set firewall.tailscale.name='tailscale' 2>/dev/null
+uci -q delete firewall.tailscale.network 2>/dev/null
+uci add_list firewall.tailscale.network='tailscale' 2>/dev/null
+uci set firewall.tailscale.input='ACCEPT' 2>/dev/null
+uci set firewall.tailscale.output='ACCEPT' 2>/dev/null
+uci set firewall.tailscale.forward='ACCEPT' 2>/dev/null
+uci set firewall.tailscale.masq='1' 2>/dev/null
+uci set firewall.tailscale.mtu_fix='1' 2>/dev/null
+
+uci set firewall.tailscale_to_lan='forwarding' 2>/dev/null
+uci set firewall.tailscale_to_lan.src='tailscale' 2>/dev/null
+uci set firewall.tailscale_to_lan.dest='lan' 2>/dev/null
+
+uci set firewall.lan_to_tailscale='forwarding' 2>/dev/null
+uci set firewall.lan_to_tailscale.src='lan' 2>/dev/null
+uci set firewall.lan_to_tailscale.dest='tailscale' 2>/dev/null
+
+uci set firewall.tailscale_to_wan='forwarding' 2>/dev/null
+uci set firewall.tailscale_to_wan.src='tailscale' 2>/dev/null
+uci set firewall.tailscale_to_wan.dest='wan' 2>/dev/null
 uci commit firewall
 
 # ---------- 6. 无线：双频合一 ----------
@@ -133,6 +161,10 @@ if [ -x /etc/init.d/usteer ]; then
 	/etc/init.d/usteer enable  >/dev/null 2>&1
 	/etc/init.d/usteer restart >/dev/null 2>&1
 fi
+# Tailscale 开机自启（刷机后只需执行一次 tailscale up 授权登录）
+if [ -x /etc/init.d/tailscale ]; then
+	/etc/init.d/tailscale enable >/dev/null 2>&1
+fi
 # luci.ddns / luci.getDHCPLeases 这些对象来自 /usr/libexec/rpcd/ 下的脚本，
 # 首次开机后重新加载一次，避免页面报 RPC 无响应。
 /etc/init.d/rpcd reload >/dev/null 2>&1
@@ -167,5 +199,5 @@ if [ "$bad" != 0 ]; then
 fi
 
 touch "$MARK"
-log "首启配置完成：192.168.1.1 / IPv6 / NAT1 / SSID CLI / WPA2+WPA3 混合"
+log "首启配置完成：192.168.1.1 / IPv6 / NAT1 / Tailscale / SSID CLI / WPA2+WPA3 混合"
 exit 0

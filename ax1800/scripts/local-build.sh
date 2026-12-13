@@ -59,11 +59,8 @@ rm -f .config feeds.conf
 rm -rf files
 
 # ---------- 1. feeds ----------
-step "1. 更新 feeds（上游 + PassWall + 官方 iStore 源）"
+step "1. 更新 feeds（上游 + 官方 iStore 源 + daeuniverse/honk）"
 cp feeds.conf.default feeds.conf
-# PassWall：应用本体在 openwrt-passwall，C 依赖在 openwrt-passwall-packages
-echo 'src-git passwall https://github.com/Openwrt-Passwall/openwrt-passwall.git' >> feeds.conf
-echo 'src-git passwall_packages https://github.com/Openwrt-Passwall/openwrt-passwall-packages.git' >> feeds.conf
 ./scripts/feeds update -a
 
 # feeds.lock：把所有 feed 钉到已知良好提交（构建完全可复现）。
@@ -84,11 +81,6 @@ if [ -f ax1800/config/feeds.lock.json ]; then
 fi
 
 ./scripts/feeds install -a
-# luci feed（immortalwrt）自带 luci-app-passwall，feeds install 会优先装它，两处都认
-test -f package/feeds/luci/luci-app-passwall/Makefile \
-	|| test -f package/feeds/passwall/luci-app-passwall/Makefile \
-	|| { echo "[x] luci-app-passwall 没装上（哪个 feed 里都没有）" >&2; exit 1; }
-echo "[+] luci-app-passwall 来自: $(ls -d package/feeds/*/luci-app-passwall)"
 
 # nss_packages 的 git 型包从 codelinaro（高通 QSDK 镜像）拉源码，上游会重写历史，
 # feed 里锁定的 PKG_MIRROR_HASH 与本地重新生成的归档对不上（2026-11-08 实测
@@ -111,11 +103,29 @@ rm -rf package/luci-theme-argon package/luci-app-argon-config
 git init -q package/luci-theme-argon
 git -C package/luci-theme-argon remote add origin https://github.com/jerrykuku/luci-theme-argon.git
 echo "[i] 拉取 argon pinned commit…"
-git -C package/luci-theme-argon fetch --depth 1 origin c6d63bd68aa9272e40c35cee5e615f45cc1e4eb0
+git -C package/luci-theme-argon fetch --depth 1 origin 18aebbe2a76f1047a8fd5d1ff26bf7c0e7eb834d
 git -C package/luci-theme-argon checkout -q FETCH_HEAD
 test -f package/luci-theme-argon/Makefile || { echo "[x] argon Makefile 缺失" >&2; exit 1; }
 grep -q 'PKG_VERSION:=3' package/luci-theme-argon/Makefile
 echo "[+] argon 3.x 已就位（pinned）"
+
+# honk + luci-app-honk + vmlinux-btf-builtin：来自官方 daeuniverse/openwrt-packages（pin 到固定 commit）
+# 用 ax1800/patches/honk-prebuilt.Makefile 替换源码编译 Makefile，直接打包官方校验过的
+# aarch64-unknown-linux-musl-full 预编译二进制，免装 Rust nightly / bpf-linker 工具链
+rm -rf package/daeuniverse
+git init -q package/daeuniverse
+git -C package/daeuniverse remote add origin https://github.com/daeuniverse/openwrt-packages.git
+echo "[i] 拉取 daeuniverse/openwrt-packages pinned commit…"
+git -C package/daeuniverse fetch --depth 1 origin 2feceaca37f9f54754a95a574a86220f508854ac
+git -C package/daeuniverse checkout -q FETCH_HEAD
+# 只保留 honk 相关四个包，移除不需要的 dae / luci-app-dae / vmlinux-btf（外部 BTF 下载包）
+rm -rf package/daeuniverse/dae package/daeuniverse/luci-app-dae package/daeuniverse/vmlinux-btf
+cp -f ax1800/patches/honk-prebuilt.Makefile package/daeuniverse/honk/Makefile
+test -f package/daeuniverse/honk/files/honk.init \
+	&& test -f package/daeuniverse/luci-app-honk/Makefile \
+	&& test -f package/daeuniverse/vmlinux-btf-builtin/Makefile \
+	|| { echo "[x] daeuniverse honk 包不完整" >&2; exit 1; }
+echo "[+] honk + luci-app-honk + vmlinux-btf-builtin 已就位（预编译二进制 + 官方包装）"
 
 # ---------- 2. 生成 .config ----------
 step "2. 生成 .config"
@@ -157,15 +167,14 @@ cat files/etc/apk/repositories.d/00-ax1800.list
 
 make defconfig
 echo "===== 生效的关键项 ====="
-grep -E '^CONFIG_(TARGET_qualcommax_ipq60xx_DEVICE_jdcloud_re-ss-01|PACKAGE_luci-theme-argon|PACKAGE_luci-app-store|PACKAGE_luci-app-passwall|PACKAGE_luci-app-usteer|PACKAGE_kmod-nft-fullcone|KERNEL_DEBUG_INFO_BTF|KERNEL_XDP_SOCKETS|VERSION_REPO)' .config || true
+grep -E '^CONFIG_(TARGET_qualcommax_ipq60xx_DEVICE_jdcloud_re-ss-01|PACKAGE_luci-theme-argon|PACKAGE_luci-app-store|PACKAGE_honk|PACKAGE_luci-app-honk|PACKAGE_tailscale|PACKAGE_luci-app-usteer|PACKAGE_kmod-nft-fullcone|KERNEL_DEBUG_INFO_BTF|KERNEL_XDP_SOCKETS|VERSION_REPO)' .config || true
 grep -q '^CONFIG_PACKAGE_luci-theme-argon=y$' .config \
 	|| { echo "[x] argon 3.x 没被选中" >&2; exit 1; }
-for s in kmod-nft-socket kmod-netlink-diag kmod-ipt-nat; do
+for s in honk luci-app-honk vmlinux-btf-builtin tailscale \
+         kmod-veth kmod-sched-bpf kmod-nft-queue kmod-nfnetlink-queue; do
 	grep -q "^CONFIG_PACKAGE_$s=y$" .config \
-		|| { echo "[x] $s 没被选中（PassWall 依赖它）" >&2; exit 1; }
+		|| { echo "[x] $s 没被选中（honk / Tailscale 依赖它）" >&2; exit 1; }
 done
-grep -q '^CONFIG_PACKAGE_luci-app-passwall=y$' .config \
-	|| { echo "[x] luci-app-passwall 没被选中" >&2; exit 1; }
 grep -q '^CONFIG_PACKAGE_luci-app-store=y$' .config \
 	|| { echo "[x] iStore 没被选中（查 feeds/istore 是否正常）" >&2; exit 1; }
 nkm=$(grep -c '^CONFIG_PACKAGE_kmod-.*=m$' .config || true)
@@ -245,13 +254,14 @@ echo "[+] 边界正确"
 man=$(ls "$T"/*jdcloud_re-ss-01.manifest | head -1)
 echo "manifest: $(wc -l < "$man") 个包"
 	for p in luci-theme-argon luci-app-store luci-app-openclash luci-app-usteer \
-	         luci-app-passwall luci-app-autoreboot luci-app-samba4 luci-app-diskman \
-	         kmod-nft-fullcone kmod-nft-socket kmod-netlink-diag kmod-ipt-nat \
+	         honk luci-app-honk vmlinux-btf-builtin tailscale \
+	         luci-app-autoreboot luci-app-samba4 luci-app-diskman \
+	         kmod-nft-fullcone kmod-veth kmod-sched-bpf kmod-nft-queue kmod-nfnetlink-queue \
 	         kmod-usb-storage kmod-fs-ntfs3 \
 	         kmod-qca-nss-drv kmod-qca-nss-ecm ipq-wifi-jdcloud_re-ss-01 kmod-ath11k; do
 		grep -q "^$p " "$man" || { echo "[x] 固件里没有 $p" >&2; exit 1; }
 	done
-	echo "[+] 关键包都在（含 PassWall 全套依赖）"
+	echo "[+] 关键包都在（含 honk 与 Tailscale 全套依赖）"
 
 	# ---------- SQM 断言（真机 2026-11-08 发现的静默降级）----------
 	# 普通版 sqm-scripts 在装而 NSS 版 sqm-scripts-nss 不在 = nss_packages/sqm_scripts_nss
@@ -288,7 +298,9 @@ echo "manifest: $(wc -l < "$man") 个包"
 			FAIL=0
 			for fp in etc/uci-defaults/99-ax1800 etc/rc.local \
 			          etc/apk/repositories.d/00-ax1800.list \
-			          etc/init.d/passwall www/luci-static/argon; do
+			          etc/init.d/honk usr/bin/honk-core \
+			          etc/init.d/tailscale usr/sbin/tailscaled \
+			          www/luci-static/argon; do
 				if grep -qxF "$fp" "$LIST"; then echo "  ok   /$fp"; else echo "  MISSING /$fp"; FAIL=1; fi
 			done
 			# 源地址内容断言：解出 00-ax1800.list，验证写死的大号 URL 真的进了镜像
@@ -410,7 +422,7 @@ echo "[+] apk 源已备好：$OUT（分支 apk-repo，待推送）"
 	# 树与上游无共同祖先也不影响（log 范围对比只需两个 SHA 都在本地）。
 	prev=$(cat .upstream-state 2>/dev/null || echo "")
 	git remote remove upstream 2>/dev/null || true
-	git remote add upstream https://github.com/LiBwrt/openwrt-6.x.git
+	git remote add upstream https://github.com/LiBwrt/LibWrt.git
 	UPFETCH=""
 	if git fetch --filter=blob:none upstream 25.12-nss >/dev/null 2>&1; then
 		UPFETCH=$(git rev-parse FETCH_HEAD)
@@ -428,7 +440,7 @@ echo "[+] apk 源已备好：$OUT（分支 apk-repo，待推送）"
 			up=$(git ls-remote https://github.com/LiBwrt/LibWrt.git refs/heads/25.12-nss 2>/dev/null | awk '{print $1}' | cut -c1-12)
 			[ -n "$up" ] && echo "- 上游基线: $up"
 		fi
-		echo "- PassWall 已内置；全量 kmod 见 apk 源"
+		echo "- honk（eBPF 透明代理）与 Tailscale 已内置；全量 kmod 见 apk 源"
 		if [ -n "$UPFETCH" ]; then
 			echo
 			echo "## 上游更新（自上次构建以来）"
