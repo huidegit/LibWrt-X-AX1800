@@ -213,7 +213,7 @@ sh ax1800/scripts/set-kernel-size.sh "$KS"
 # 首启配置作为 rootfs 覆盖层；git 不保留可执行位，显式补上
 mkdir -p files
 cp -Rf ax1800/files/. files/
-chmod +x files/etc/rc.local files/etc/uci-defaults/*
+chmod +x files/etc/rc.local files/etc/uci-defaults/* files/usr/sbin/ax1800-status
 test -f files/etc/uci-defaults/99-ax1800
 
 # CRLF 守卫（natserver 同款）：Windows 来源的 \r 会把 init/uci-defaults 的

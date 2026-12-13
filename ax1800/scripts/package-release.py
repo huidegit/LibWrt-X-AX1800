@@ -9,34 +9,35 @@ import subprocess
 import sys
 
 from release import BUNDLE, LAYOUTS, inventory, require, sha, validate
+from kernel_checks import check_kernel, module_report
 
 
 def git(*args):
     return subprocess.check_output(['git', *args], encoding='utf-8').strip()
 
 
-def check_abi(work, abi):
+def check_abi(work, abi, manifest):
     def packages(name):
         return json.loads((work / f'{name}.json').read_text(encoding='utf-8'))['packages']
 
     kernels = [pkg['version'] for pkg in packages('target') if pkg['name'] == 'kernel']
     require(kernels == [abi], 'APK 索引的 kernel 与镜像 manifest 不符')
-    modules = packages('kmods')
-    require(len(modules) > 100, 'kmods 索引不完整')
-    for pkg in modules:
-        require(f'kernel={abi}' in pkg.get('depends', []), f"{pkg['name']} 不匹配 {abi}，请清理旧包再构建")
-    print(f'[+] {len(modules)} 个模块匹配 {abi}')
+    return module_report(Path('.config').read_text(), Path('tmp/.packageinfo').read_text(errors='replace'),
+                         manifest, packages('kmods'), abi)
 
 
 def package(work, manifest):
     commit, upstream, ks, tag = Path('bin/ax1800-build').read_text().splitlines()
     require(git('rev-parse', 'HEAD') == commit, '构建期间源码提交已变更')
     layout = LAYOUTS[ks]
-    packages = manifest.read_text(encoding='utf-8').splitlines()
+    text = manifest.read_text(encoding='utf-8')
+    packages = text.splitlines()
     abi, = [line.split()[-1] for line in packages if line.startswith('kernel ')]
-    check_abi(work, abi)
+    check_kernel(abi, ks)
+    report = check_abi(work, abi, text)
     assets = BUNDLE / 'assets'
     assets.mkdir()
+    (assets / 'kmods.json').write_text(json.dumps(report, indent=2, sort_keys=True) + '\n')
     prefix = manifest.stem
     for kind in ('factory', 'sysupgrade'):
         image = manifest.with_name(f'{prefix}-squashfs-{kind}.bin')
@@ -58,6 +59,7 @@ def package(work, manifest):
 - 仅适用 {layout} 分区表。不同布局不能互刷。
 - 源码 `{commit}`，已合入上游 `{upstream}`
 - 内核 ABI `{abi}`，FIT {fit} 字节，{len(packages)} 个软件包
+- 模块源含 {len(report['indexed'])} 个模块，缺少 {len(report['missing_optional'])} 个可选模块，详见 `kmods.json`
 - {honk}，内置 OpenClash 和 Tailscale
 
 ## 刷前校验

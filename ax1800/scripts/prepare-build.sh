@@ -24,5 +24,9 @@ tag="ax1800-${layout}-$(date +%Y%m%d)-$build"
 repo="https://raw.githubusercontent.com/huidegit/LibWrt-X-AX1800/apk-repo/builds/$tag"
 mkdir -p bin files/etc/apk/repositories.d
 printf '%s\n' "$repo/target/packages.adb" "$repo/kmods/packages.adb" > files/etc/apk/repositories.d/00-ax1800.list
+if [ "${AX1800_VERIFY_ONLY:-0}" = 1 ]; then
+	# 验证构建没有线上源，保留构建标识但不要让 apk update 访问不存在的地址。
+	sed -i 's/^/# /' files/etc/apk/repositories.d/00-ax1800.list
+fi
 printf '%s\n' "$source_sha" "$upstream" "$1" "$tag" > bin/ax1800-build
 echo "[+] $tag：源码 $source_sha，已合入上游 $upstream"

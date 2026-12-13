@@ -22,7 +22,10 @@
 | `ax1800/patches/honk-prebuilt.Makefile` | 官方预编译 `honk-core`（`aarch64-unknown-linux-musl-full`，含 SHA256 校验）打包规则 |
 | `ax1800/files/etc/uci-defaults/99-ax1800` | 首启配置：时区、源钉扎、root 密码哈希写入 `/etc/shadow`、LAN/WAN/IPv6、NAT1、主题 |
 | `ax1800/files/etc/uci-defaults/99-ax1800-tailscale` | 按版本补充 Tailscale 网络、区域与转发 |
-| `ax1800/files/etc/uci-defaults/99-ax1800-wifi` | 仅全新安装按频段初始化，缺少无线接口时单独重试 |
+| `ax1800/files/etc/uci-defaults/99-ax1800-wifi` | 仅全新安装初始化无线，热插拔补频段并在本次启动内退避重试 |
+| `ax1800/files/usr/libexec/ax1800-wifi` | 幂等双频初始化；尊重用户自定义配置，锁定并发首启 |
+| `ax1800/files/lib/upgrade/zz-ax1800.sh` | 升级前核对固件布局、eMMC 分区及 sysupgrade 文件边界 |
+| `ax1800/files/usr/sbin/ax1800-status` | 只读查看设备运行、NSS/ECM、温度、内存、Wi-Fi 和 UDP GRO 状态 |
 | `ax1800/files/etc/uci-defaults/zz-ax1800` | 排在 `99-default-settings-chinese` 之后重放 IPv6 / 中文语言 / `usteer` 菜单汉化 |
 | `ax1800/files/etc/hotplug.d/iface/99-ax1800-udpgro` | WAN/WAN6 `ifup` 时自动开启网卡 UDP GRO 转发（提升 `Tailscale` 直连吞吐） |
 | `ax1800/files/etc/rc.local` | 开机包源自愈（防 `mirrors.vsean.net` 回归） |
@@ -31,6 +34,8 @@
 | `ax1800/scripts/publish.sh` | **Git Bash / CI 发布**：核对快照、上传草稿、追加本轮软件源、公开 Release |
 | `ax1800/scripts/set-kernel-size.sh` | 精确改写 `jdcloud_re-ss-01` 的 `KERNEL_SIZE`（6144k / 12288k） |
 | `ax1800/scripts/verify-firmware.py` | **刷前完整性校验**：校验 `fwtool` 元数据 trailer CRC-32 与可选 SHA256 |
+| `ax1800/scripts/kernel_checks.py` | 绑定实际内核配置、manifest 与 kmod 软件源，报告缺失可选模块 |
+| `ax1800/scripts/quick-check.sh` | PR 快速检查工作流、shell、镜像校验及升级边界 |
 
 ---
 
@@ -50,8 +55,10 @@ sh ax1800/scripts/local-build.sh 12288        # 12M 表（honk 必须）；原�
 1. **40 位完整 SHA 锁定与二次构建防撞**：更新 feeds 前清理上次 `sed` 残留，按 `feeds.lock.json` 40 位完整 SHA 精确 fetch/checkout 后执行 `feeds update -i` 重建索引（本地与 GitHub Actions 完全同源）。
 2. **Rust / Go 工具链防雷**：Rust 关闭 `download-ci-llvm` 并设 `x.py -j 4` 防 OOM；Go 自动将 `GOTOOLCHAIN=local` 改为 `auto` 防小版本拒编。
 3. **SHA-512 密码哈希注入**：用 `openssl passwd -6` 在构建期生成哈希注入 `99-ax1800`，只读 `/rom` 与公开固件中不留任何明文密码（可通过 `ROOT_PASSWORD=xxx` 自定义）。
-4. **镜像检查**：两种镜像均须通过 `fwtool -i /dev/null <镜像>`、CRC、机型和源码修订号校验。按实际布局比较 FIT、SquashFS 与升级包中的内核和根文件系统。检查镜像内的脚本与源地址，6M 禁止包含 honk 组件，12M 要求 honk 及对应内核能力。
+4. **镜像检查**：两种镜像均须通过 `fwtool -i /dev/null <镜像>`、CRC、布局标记、机型和源码修订号校验。按实际布局比较 FIT、SquashFS 与升级包中的内核和根文件系统。检查镜像内的脚本与源地址，6M 禁止包含 honk 组件，12M 要求 honk 及对应内核能力。
 5. **构建与发布分离**：`bin/ax1800-release/` 下的 `assets/` 为最终文件，`apk/` 为对应的软件源。`build.json` 绑定提交、布局、内核 ABI、标签和每个文件的 SHA-256。`local-build.sh` 启动时撤销旧成功标记；只有本轮成功、快照完整才可发布。
+6. **升级前布局保护**：factory/sysupgrade 元数据包含 6M 或 12M 标记。路由器读取 GPT 中的 `0:HLOS` 和 `rootfs` 容量，再用 `tar` 核对真实内核及根文件系统大小；布局不符、缺少标记、旧版固件或文件超限时拒绝升级。旧设备须先从 U-Boot `/firmware.html` 刷入与现有 GPT 匹配的新 factory 固件。这只能保护后续升级，不能代替刷机前确认 GPT 和 U-Boot。
+7. **模块完整性**：以 `.vermagic` 精确选择内核配置；12M 缺少 honk 所需 BTF/BPF 时停止发布；镜像必需模块、内核 ABI、索引版本须一致。缺少的可选 kmod 数量及明细写入 `assets/kmods.json`。
 
 ### 2.2 发布（Windows Git Bash）
 
@@ -65,7 +72,9 @@ Windows 侧需有 Python 3、Git 和已登录的新版 GitHub CLI（支持返回
 
 ### 2.3 GitHub Actions（备用）
 
-Actions → **Build AX1800** → Run workflow（默认 `kernel_size=12288`）。Release 会自动附带 `verify-firmware.py` 与刷前校验说明。
+PR 只跑快速检查，纯文档改动不触发编译。合入 `25.12-nss` 后默认构建验证 12M 版本，但不创建 Release、不推送 APK 源；固件与匹配 APK 源作为 `verify` artifact 保留。Actions → **Build AX1800** 可选 `6144`、`12288` 或 `both` 并行验收。只有从默认分支选择单一布局并勾选 `publish` 后，独立发布任务才获得写权限。正式发布必须配置稳定的 `APK_SIGNING_KEY` Secret；未发布验证构建使用临时密钥，不能作为正式可更新固件。
+
+Actions 缓存的 `prefix: '.'` 指向源码根目录；两个布局共用 host/target toolchain 缓存，不缓存布局相关镜像和 target 软件包。SSH 执行 `ax1800-status` 可查看 `/sys/kernel/debug/ecm` 加速连接数、NSS、内存、温度和无线客户端速率；查看 ECM 计数前需确认 debugfs 已挂载。
 
 构建机有 `staging_dir/host/bin/fwtool` 后，可在仓库根目录执行 `python3 -B -m unittest discover -s ax1800/tests`。也可用 `FWTOOL` 指定工具路径。用例使用临时镜像和模拟的 GitHub 响应，不会实际发布。
 
@@ -123,7 +132,7 @@ sha256sum -c sha256sums --ignore-missing
 python3 verify-firmware.py *-squashfs-sysupgrade.bin
 ```
 
-将同一版本的镜像、校验脚本和清单放在同一目录，确认镜像本身显示 `OK`。`verify-firmware.py` 从文件末尾校验 `FWx0` 块、CRC-32、JSON、机型和平台；支持结尾的签名块（仅检查结构与 CRC，不做公钥验签）。可用 `--expect <sha256>` 加验指定摘要，或用 `--json` 逐文件输出。只有其他无元数据格式才用 `--sha-only --expect <sha256>`。校验不通过的镜像必须重新下载，严禁 `sysupgrade -F`。
+将同一版本的镜像、校验脚本和清单放在同一目录，确认镜像本身显示 `OK`。`verify-firmware.py` 从文件末尾校验 `FWx0` 块、CRC-32、JSON、机型、平台和布局标记；支持结尾的签名块（仅检查结构与 CRC，不做公钥验签）。可用 `--expect <sha256>` 加验指定摘要，或用 `--json` 逐文件输出。只有其他无元数据格式才用 `--sha-only --expect <sha256>`。校验不通过的镜像必须重新下载，严禁 `sysupgrade -F`。新版 sysupgrade 会同时核对 GPT 实际容量和内核/rootfs 边界。旧版固件没有布局标记，会被安全拒绝；先在 U-Boot 用与已确认 GPT 匹配的新版 factory 固件升级，再使用 sysupgrade。
 
 ### 5.2 运行时软件源
 

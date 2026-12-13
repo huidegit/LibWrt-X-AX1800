@@ -50,6 +50,8 @@ def metadata(data, result):
             raise ValueError("元数据不支持 jdcloud,re-ss-01")
         if version.get("board") != "jdcloud_re-ss-01" or version.get("target") != "qualcommax/ipq60xx":
             raise ValueError("元数据的主板或目标平台不匹配")
+        if 'ax1800_kernel_kib' in meta and meta['ax1800_kernel_kib'] not in (6144, 12288):
+            raise ValueError('未知的 AX1800 分区布局')
         result.update(metadata=meta, payload_size=start)
         return
 
@@ -100,6 +102,8 @@ def main():
         if "metadata" in result:
             version = result["metadata"]["version"]
             print(f"   {version['target']} / {version['board']} / {version.get('revision', '')}")
+            layout = result['metadata'].get('ax1800_kernel_kib')
+            print(f'   需要 {layout // 1024} MiB 内核分区' if layout else '   旧镜像无布局标记，无法确认分区兼容性')
             print(f"   CRC {result['crc_calc']} 匹配")
         if not result["ok"]:
             print(f"   {result['error']}，请勿刷写。")

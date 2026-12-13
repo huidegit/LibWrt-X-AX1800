@@ -20,7 +20,7 @@ def require(ok, message):
         sys.exit(f'[x] {message}')
 
 
-def image(kind, source):
+def image(kind, source, ks):
     paths = list(TARGET.glob(f'*{BOARD}-squashfs-{kind}.bin'))
     require(len(paths) == 1 and paths[0].stat().st_size, f'{kind} 镜像缺失、为空或不唯一')
     path = paths[0]
@@ -30,6 +30,7 @@ def image(kind, source):
                             '--json', path], stdout=subprocess.PIPE, text=True)
     result = json.loads(check.stdout)
     require(check.returncode == 0 and result['ok'], f"{path}: {result.get('error')}")
+    require(result['metadata'].get('ax1800_kernel_kib') == int(ks), f'{path} 布局标记缺失或不匹配')
     revision = result['metadata']['version']['revision'].split('-')[-1]
     require(len(revision) >= 7 and source.startswith(revision), f'{path} 修订号与构建提交不符')
     print(f"[+] {path.name} CRC {result['crc_calc']}，SHA-256 {result['sha256']}")
@@ -42,6 +43,9 @@ def check_pair(factory, size, upgrade, limit, root):
         require(magic == 0xd00dfeed and 0 < fit <= limit, 'FIT 头异常或超出内核分区')
         fw.seek(0)
         prefix = f'sysupgrade-{BOARD}/'
+        entries = tar.getmembers()
+        require(len(entries) == 4 and tar.getmember(prefix.rstrip('/')).isdir() and
+                tar.getmember(prefix + 'CONTROL').isfile(), '升级包目录或 CONTROL 不符合设备端要求')
         kernel = tar.getmember(prefix + 'kernel')
         require(kernel.isfile() and fit <= kernel.size <= limit and
                 fw.read(kernel.size) == tar.extractfile(kernel).read(), '两份镜像的内核不一致')
@@ -65,7 +69,10 @@ def check_pair(factory, size, upgrade, limit, root):
 
 def check_root(root, ks, tag):
     files = set(subprocess.check_output(['unsquashfs', '-l', root], text=True).splitlines())
-    required = ['etc/rc.local', 'etc/hotplug.d/iface/99-ax1800-udpgro', REPOS,
+    required = ['etc/rc.local', 'etc/hotplug.d/iface/99-ax1800-udpgro',
+                'etc/uci-defaults/99-ax1800-wifi', 'etc/apk/repositories.d/00-ax1800.list',
+                'lib/upgrade/zz-ax1800.sh', 'usr/sbin/ax1800-status', 'usr/libexec/ax1800-wifi',
+                'etc/hotplug.d/ieee80211/99-ax1800-wifi',
                 'etc/init.d/tailscale', 'usr/sbin/tailscaled', 'etc/init.d/openclash',
                 'www/luci-static/argon']
     required.extend(str(p.relative_to('ax1800/files')) for p in Path('ax1800/files/etc/uci-defaults').iterdir())
@@ -80,8 +87,8 @@ def check_root(root, ks, tag):
 
 if __name__ == '__main__':
     source, _, ks, tag = Path('bin/ax1800-build').read_text().splitlines()
-    factory, size = image('factory', source)
-    upgrade, _ = image('sysupgrade', source)
+    factory, size = image('factory', source, ks)
+    upgrade, _ = image('sysupgrade', source, ks)
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp) / 'root.sqfs'
         check_pair(factory, size, upgrade, int(ks) * 1024, root)

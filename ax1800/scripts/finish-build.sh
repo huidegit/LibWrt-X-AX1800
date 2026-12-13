@@ -10,34 +10,6 @@ case "$KS" in
 	*) echo '[x] 未知布局' >&2; exit 1 ;;
 esac
 python3 ax1800/scripts/check-images.py
-
-# ---------- 内核配置自检：SKB 回收器是否真的编进内核 ----------
-KC=$(ls build_dir/target-*/linux-*/linux-*/.config 2>/dev/null | head -1)
-if [ -n "$KC" ]; then
-	if grep -q '^CONFIG_SKB_RECYCLER=y' "$KC"; then
-		echo "[+] 内核 SKB_RECYCLER=y（$(basename "$(dirname "$KC")")）"
-	else
-		echo "[w] 内核 SKB_RECYCLER 未启用（$KC）——性能优化项，非致命" >&2
-	fi
-else
-	echo "[w] 没找到内核 .config，跳过 SKB 检查"
-fi
-
-# ---------- 内核配置自检：honk 硬性要求（12288 模式）----------
-# 在编译期拦住「刷进去才发现 honk 起不来」的内核。
-if [ -n "$KC" ] && [ -n "$HONK_PKGS" ]; then
-	miss=""
-	for k in DEBUG_INFO_BTF BPF_SYSCALL BPF_JIT CGROUP_BPF NET_NS; do
-		grep -q "^CONFIG_$k=y" "$KC" || miss="$miss $k"
-	done
-	[ -z "$miss" ] || { echo "[x] 内核缺 honk 必需项：$miss" >&2; exit 1; }
-	for k in NET_CLS_ACT NET_XGRESS; do
-		grep -q "^CONFIG_$k=y" "$KC" \
-			|| echo "[w] 内核 CONFIG_$k 未 =y，honk 的 TC/TCX 挂载可能失败" >&2
-	done
-	echo "[+] 内核满足 honk 要求（BTF / BPF / CGROUP_BPF / NET_NS）"
-fi
-
 set -- "$T"/*jdcloud_re-ss-01.manifest
 [ "$#" -eq 1 ] && [ -s "$1" ] || { echo '[x] 包清单缺失或不唯一' >&2; exit 1; }
 man=$1
@@ -52,6 +24,7 @@ fi
 for p in luci-theme-argon luci-app-store luci-app-openclash luci-app-usteer \
          $HONK_PKGS tailscale luci-ssl \
          luci-app-autoreboot luci-app-samba4 luci-app-diskman \
+         iw-full \
          kmod-nft-fullcone kmod-veth kmod-sched-bpf kmod-nft-queue kmod-nfnetlink-queue \
          kmod-usb-storage kmod-fs-ntfs3 \
          kmod-qca-nss-drv kmod-qca-nss-ecm ipq-wifi-jdcloud_re-ss-01 kmod-ath11k; do
@@ -88,7 +61,7 @@ cp "$T/packages/kernel-$abi.apk" "$OUT/target/"
 for f in "$T"/packages/kmod-*.apk;  do [ -e "$f" ] && cp -f "$f" "$OUT/kmods/";  done
 nk=$(find "$OUT/kmods" -maxdepth 1 -name '*.apk' | wc -l)
 echo "kmods: $nk 个，kernel: $abi"
-[ "$nk" -gt 100 ] || { echo "[x] kmods 只有 $nk 个，明显不对" >&2; exit 1; }
+[ "$nk" -ge 800 ] || { echo "[x] kmods 只有 $nk 个，明显不对" >&2; exit 1; }
 
 APK="$PWD/staging_dir/host/bin/apk"
 [ -x "$APK" ] || { echo "[x] 找不到 staging_dir/host/bin/apk" >&2; exit 1; }

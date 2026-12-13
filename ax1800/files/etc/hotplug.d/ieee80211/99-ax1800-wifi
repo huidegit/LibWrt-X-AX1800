@@ -1,0 +1,4 @@
+# 在系统 10-wifi-detect 创建默认接口后补全新频段。
+if [ "$ACTION" = add ] && [ -f /etc/config/.ax1800-wifi-pending ]; then
+	sh /usr/libexec/ax1800-wifi hotplug </dev/null >/dev/null 2>&1 &
+fi

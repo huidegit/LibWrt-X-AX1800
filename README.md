@@ -111,16 +111,17 @@ WSL2（本地主用）  ax1800/scripts/local-build.sh 12288
                   ├─ Rust 本地编译 LLVM（-j 4 防 OOM）+ daeuniverse/honk 预编译集成
                   ├─ SHA-512 密码哈希注入（/rom 零明文）
                   ├─ 编译 + FIT 边界 + fwtool CRC + honk/SKB 内核断言 + unsquashfs 自检
-                  └─ 差分打包并签名自建 apk-repo
+                  └─ 上传校验快照与模块完整性报告（不发布）
         │
         ▼
-Windows 侧        ax1800/scripts/publish.sh
-                  └─ 核对草稿资产 → 追加本轮 APK 源 → 公开分版本 Release
+GitHub 手动发布    仅勾选 Release 后才更新 APK 源并公开版本
 ```
 
 - **本地一键构建（WSL2 / Ubuntu 22.04）**：`sh ax1800/scripts/local-build.sh 12288`
 - **发布脚本（Windows Git Bash）**：`sh ax1800/scripts/publish.sh`
-- **GitHub Actions（备用）**：`.github/workflows/build.yml`（支持 `workflow_dispatch` 手动触发）
+- **GitHub Actions**：`25.12-nss` 分支的提交只做验证；Actions → **Build AX1800** 可选 6M、12M 或 `both`。正式发布另勾 `publish`，并要求配置持久的 `APK_SIGNING_KEY`；纯文档不触发编译。
+- **实机诊断**：SSH 执行 `ax1800-status` 查看内核分区、温度、内存、NSS、ECM 连接、UDP GRO 与 Wi-Fi 速率。
+- **升级保护**：新版会比较固件布局、设备 `0:HLOS` 容量及升级包内核/rootfs 大小。旧版固件缺少布局标记，sysupgrade 会提示需先刷入匹配 GPT 的新版 factory 固件。
 - 详细步骤、依赖清单与排错说明见 **[ax1800/README.md](ax1800/README.md)**。
 
 ---
@@ -134,7 +135,7 @@ Windows 侧        ax1800/scripts/publish.sh
 
 旧固件仍用原有 `target/`、`kmods/`。发布新版本时保留这些目录和历次构建，避免旧设备丢失匹配内核 ABI 的包。
 
-> 签名私钥 `private-key.pem`（本地放源码树根，已 `.gitignore`；CI 放 Secret `APK_SIGNING_KEY`）需跨构建复用，更换私钥后旧固件需重刷才能信任新源。
+> 签名私钥 `private-key.pem`（本地放源码树根，已 `.gitignore`；CI 放 Secret `APK_SIGNING_KEY`）需跨构建复用。未发布验证构建会使用临时密钥，更换正式私钥后旧固件需重刷才能信任新源。
 
 ---
 

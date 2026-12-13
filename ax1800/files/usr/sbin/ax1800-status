@@ -1,0 +1,71 @@
+#!/bin/sh
+# 只读快照。在没有 debugfs、NSS 或无线设备时，其他项目仍可用。
+value() {
+	if [ -r "$1" ] && read -r line < "$1"; then
+		printf '%s' "$line"
+	else
+		printf '%s' '不可用'
+	fi
+}
+
+echo '系统与分区'
+printf '固件 %s    Linux %s\n' "$(value /etc/openwrt_version)" "$(uname -r)"
+if command -v apk >/dev/null 2>&1; then
+	apk --no-network list --installed kernel nss-firmware-ipq60xx 2>/dev/null | awk '{print $1}'
+fi
+for part in /sys/block/mmcblk*/mmcblk*p*; do
+	[ -r "$part/uevent" ] || continue
+	name=$(sed -n 's/^PARTNAME=//p' "$part/uevent")
+	case "$name" in
+		0:HLOS|rootfs) awk -v name="$name" '{printf "%s %.1f MiB  ",name,$1/2048}' "$part/size" ;;
+	esac
+done
+printf '\n系统负载（1/5/15 分钟） '
+awk '{print $1,$2,$3}' /proc/loadavg
+for cpu in /sys/devices/system/cpu/cpu[0-9]*; do
+	[ -d "$cpu" ] || continue
+	printf '%s %s kHz  ' "${cpu##*/}" "$(value "$cpu/cpufreq/scaling_cur_freq")"
+done
+echo
+for zone in /sys/class/thermal/thermal_zone*; do
+	[ -r "$zone/temp" ] || continue
+	awk -v name="$(value "$zone/type")" '{printf "%s %.1f°C  ",name,$1/1000}' "$zone/temp"
+done
+echo
+awk '/^MemAvailable:/ {a=$2} /^MemTotal:/ {t=$2} END {printf "可用内存 %.1f / %.1f MiB\n",a/1024,t/1024}' /proc/meminfo
+awk '/zram/ {s+=$3;u+=$4} END {printf "ZRAM 已用 %.1f / %.1f MiB\n",u/1024,s/1024}' /proc/swaps
+
+echo 'NSS 与转发'
+for mod in qca_nss_drv ecm; do
+	if [ -d "/sys/module/$mod" ]; then echo "$mod 已加载"; else echo "$mod 未检测到"; fi
+done
+if command -v dmesg >/dev/null 2>&1; then
+	dmesg 2>/dev/null | grep -iE 'NSS.*(firmware|version)|(firmware|version).*NSS' | tail -4
+fi
+printf 'NSS 频率 %s Hz\n' "$(value /proc/sys/dev/nss/clock/current_freq)"
+for ip in ipv4 ipv6; do
+	count=$(value "/sys/kernel/debug/ecm/ecm_nss_$ip/accelerated_count")
+	echo "ECM NSS $ip 当前加速连接数 $count"
+done
+if [ -d /sys/class/net/tailscale0 ]; then echo 'tailscale0 已创建'; else echo '未发现 tailscale0'; fi
+for network in wan wan6; do
+	dev=$(ubus call "network.interface.$network" status 2>/dev/null | jsonfilter -e '@.device' 2>/dev/null)
+	[ -n "$dev" ] || dev=$(uci -q get "network.$network.device")
+	[ -n "$dev" ] && [ -d "/sys/class/net/$dev" ] || continue
+	features=$(ethtool -k "$dev" 2>/dev/null | awk '/^rx-udp-gro-forwarding:|^rx-gro-list:/ {printf "%s%s ",$1,$2}')
+	echo "$network ($dev) ${features:-GRO 状态不可用}"
+done
+
+echo '无线'
+[ ! -f /etc/config/.ax1800-wifi-pending ] || echo '首次双频配置尚未完成'
+radios=$(iw dev 2>/dev/null | awk '$1=="Interface" {print $2}')
+[ -n "$radios" ] || echo '无线接口不可用'
+for dev in $radios; do
+	echo "$dev"
+	iw dev "$dev" info 2>/dev/null | awk '$1=="channel" {print $0}'
+	iw dev "$dev" station dump 2>/dev/null | awk '
+		$1=="Station" {print "  客户端 " ++n}
+		$1=="tx" && ($2=="retries:" || $2=="failed:" || $2=="packets:") {print $0}
+		($1=="rx" || $1=="tx") && $2=="bitrate:" {print $0}
+		END {if (!n) print "  暂无客户端统计"}'
+done

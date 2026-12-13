@@ -3,41 +3,86 @@ name: Build AX1800
 # 本仓库就是 LibWrt 25.12-nss 源码树（fork），构建时直接编当前 commit。
 # 配置全部在 ax1800/ 下，根目录的 .github 与 ax1800/ 不参与 OpenWrt 构建。
 #
-# 自动发布：编译 + 校验通过后直接发 Release（含自动生成的更新说明）。
+# PR 只跑快速检查，默认分支只编译验证。正式发布须手动选择单一布局。
 # 上游同步由 sync-upstream.yml 负责，目前暂停定时同步及合并后自动构建。
 
 on:
   workflow_dispatch:
     inputs:
       kernel_size:
-        description: '内核分区大小：12288=12M（本机），6144=原厂6M'
+        description: '内核分区大小：12288=12M，6144=原厂6M，both=双布局验证'
         type: choice
         options:
           - '12288'
           - '6144'
+          - 'both'
         default: '12288'
+      publish:
+        description: '正式发布 Release 和 APK 源（仅默认分支单一布局）'
+        type: boolean
+        default: false
+  pull_request:
+    branches: [25.12-nss]
+    paths:
+      - 'ax1800/**'
+      - '!ax1800/**/*.md'
+      - '.github/workflows/build.yml'
+      - 'target/linux/qualcommax/image/ipq60xx.mk'
+      - 'target/linux/qualcommax/ipq60xx/base-files/lib/upgrade/platform.sh'
   push:
     branches: [25.12-nss]
     paths:
       - 'ax1800/**'
+      - '!ax1800/**/*.md'
       - '.github/workflows/build.yml'
+      - 'target/linux/qualcommax/image/ipq60xx.mk'
+      - 'target/linux/qualcommax/ipq60xx/base-files/lib/upgrade/platform.sh'
 
 concurrency:
-  group: build-ax1800
-  cancel-in-progress: false
+  group: ax1800-${{ github.event.pull_request.number || (inputs.publish && 'release') || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   TZ: Asia/Shanghai
 
 jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: 检查发布选项
+        if: inputs.publish && (github.ref != 'refs/heads/25.12-nss' || inputs.kernel_size == 'both')
+        run: |
+          echo '::error::发布请从 25.12-nss 选择单一布局，both 仅供验证。'
+          exit 1
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            ax1800
+            package/system/fwtool
+            target/linux/qualcommax/image
+            target/linux/qualcommax/ipq60xx/base-files/lib/upgrade
+      - name: 快速检查脚本、两种布局及固件校验器
+        run: sh ax1800/scripts/quick-check.sh
+
   build:
+    needs: check
+    if: github.event_name != 'pull_request'
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        kernel_size: ${{ fromJSON(inputs.kernel_size == 'both' && '["6144","12288"]' || inputs.kernel_size == '6144' && '["6144"]' || '["12288"]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     env:
-      KS: ${{ inputs.kernel_size || '12288' }}
+      KS: ${{ matrix.kernel_size }}
+      AX1800_VERIFY_ONLY: ${{ inputs.publish && '0' || '1' }}
     steps:
       - name: 腾磁盘
         # 不用 easimon/maximize-build-space：它要重做 LVM，实测把根分区缩到装不下
@@ -199,7 +244,7 @@ jobs:
           mkdir -p files
           cp -Rf ax1800/files/. files/
           # git 不保证保留可执行位，这里显式补上，否则 /etc/rc.local 不会被 /etc/init.d/done 执行
-          chmod +x files/etc/rc.local files/etc/uci-defaults/*
+          chmod +x files/etc/rc.local files/etc/uci-defaults/* files/usr/sbin/ax1800-status
           test -f files/etc/uci-defaults/99-ax1800
           # CRLF 守卫（natserver 同款）：init 脚本带 \r 会把 shebang 变成
           # "#!/bin/sh /etc/rc.common\r"，内核 exec 直接失败、服务全灭
@@ -273,6 +318,7 @@ jobs:
       - name: 写入 apk 签名密钥
         env:
           KEY: ${{ secrets.APK_SIGNING_KEY }}
+          PUBLISH: ${{ inputs.publish }}
         run: |
           set -eu
           if [ -n "$KEY" ]; then
@@ -281,17 +327,24 @@ jobs:
             openssl ec -in private-key.pem -pubout > public-key.pem
             echo "[+] 使用 Secret APK_SIGNING_KEY 里的私钥签名"
           else
-            echo "::warning::没配 APK_SIGNING_KEY，本次构建现生成密钥；以后重刷固件，旧镜像将不信任新的 apk-repo"
+            if [ "$PUBLISH" = true ]; then
+              echo '::error::正式发布需要稳定的 APK_SIGNING_KEY，避免轮换密钥后旧设备无法更新。'
+              exit 1
+            fi
+            echo "::warning::这是未发布验证构建，使用临时 APK 密钥；请勿作为可更新的正式固件使用。"
           fi
 
-      - name: 缓存工具链与构建输出 (cachewrtbuild)
-        # EmptyGhost 同款：专用 OpenWrt 构建缓存 action，比手搓 staging_dir 缓存
-        # 更聪明（自动处理 stamp 时间戳、增量失效），账号解锁恢复 CI 后直接受益
-        # 锁定固定 40 位 Commit SHA，防止第三方浮动分支供应链劫持
+      - name: 缓存宿主工具与交叉工具链
+        id: toolchain
+        # prefix 会切换工作目录。两个布局共用工具链，不缓存 target 或镜像。
         uses: HiGarfield/cachewrtbuild@3c396d6d42253c392a1c7c2ca996869c3d5b5853
         with:
           ccache: false
-          prefix: ax1800
+          prefix: '.'
+          mixkey: ax1800-ipq60xx-${{ runner.arch }}-${{ hashFiles('ax1800/config/feeds.lock.json', 'ax1800/config/device.config', 'include/toolchain-build.mk', 'rules.mk') }}
+
+      - name: 记录缓存结果
+        run: echo '工具链缓存命中（1 为命中） ${{ steps.toolchain.outputs.hit }}' >> "$GITHUB_STEP_SUMMARY"
 
       - name: 预下载依赖
         run: |
@@ -316,11 +369,36 @@ jobs:
       - name: 上传 artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ax1800-${{ env.KS }}k-${{ github.run_number }}-${{ github.run_attempt }}
-          path: bin/ax1800-release/assets/
+          name: ax1800-${{ inputs.publish && 'release' || 'verify' }}-${{ env.KS }}k-${{ github.run_number }}-${{ github.run_attempt }}
+          path: |
+            .build-exit
+            .build-ready
+            bin/ax1800-build
+            bin/ax1800-release/
+          include-hidden-files: true
           if-no-files-found: error
 
-      - name: 校验草稿资产、追加 APK 源并发布对应源码的 Release
+  publish:
+    needs: [check, build]
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/25.12-nss' && inputs.kernel_size != 'both'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: 检出已验证的源码
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - name: 下载通过校验的完整发布快照
+        uses: actions/download-artifact@v4
+        with:
+          name: ax1800-release-${{ inputs.kernel_size }}k-${{ github.run_number }}-${{ github.run_attempt }}
+          path: ${{ github.workspace }}
+      - name: 发布版本固件和 APK 源
         env:
           GH_TOKEN: ${{ github.token }}
         run: sh ax1800/scripts/publish.sh "$GITHUB_WORKSPACE"

@@ -18,7 +18,11 @@ IMK=target/linux/qualcommax/image/ipq60xx.mk
 [ -f "$IMK" ] || { echo "找不到 $IMK —— 请在 openwrt 源码树根目录执行" >&2; exit 1; }
 
 # 行首是 TAB（define 块内的赋值），用捕获组把缩进留回去；^KERNEL_SIZE 一行都匹配不到
-sed -i -E "/^define Device\/jdcloud_re-ss-01$/,/^endef$/s/^([[:space:]]*)KERNEL_SIZE := [0-9]+k$/\1KERNEL_SIZE := ${KS}k/" "$IMK"
+# IMAGE_METADATA 由 append-metadata 写进两种镜像。反复切换布局也只保留一项。
+sed -i -E "/^define Device\/jdcloud_re-ss-01$/,/^endef$/ {
+  /^[[:space:]]*IMAGE_METADATA := \"ax1800_kernel_kib\": [0-9]+$/d
+  s/^([[:space:]]*)KERNEL_SIZE := [0-9]+k$/\1KERNEL_SIZE := ${KS}k\\n\1IMAGE_METADATA := \"ax1800_kernel_kib\": ${KS}/
+}" "$IMK"
 
 got=$(sed -n '/^define Device\/jdcloud_re-ss-01$/,/^endef$/p' "$IMK" \
 	| sed -nE 's/^[[:space:]]*KERNEL_SIZE := ([0-9]+)k$/\1/p')

@@ -43,13 +43,13 @@ def validate(info):
     for key in ('commit', 'upstream', 'previous'):
         require(re.fullmatch('[a-f0-9]{40}', info[key]), f'{key} 不是完整提交号')
     files = set(info['files'])
-    required = {'notes.md', 'assets/verify-firmware.py', 'assets/sha256sums', 'apk/public-key.pem',
+    required = {'notes.md', 'assets/verify-firmware.py', 'assets/sha256sums', 'assets/kmods.json', 'apk/public-key.pem',
                 'apk/target/packages.adb', 'apk/kmods/packages.adb', f"apk/target/kernel-{info['abi']}.apk"}
     require(required <= files, '发布清单缺少说明、校验工具、索引或内核包')
     for suffix in ('-factory.bin', '-sysupgrade.bin', '.manifest'):
         matches = [p for p in files if p.startswith('assets/') and p.endswith(suffix)]
         require(len(matches) == 1 and f'-{layout}' in matches[0], f'{suffix} 缺失、不唯一或布局不符')
-    require(sum(p.startswith('apk/kmods/kmod-') for p in files) > 100, '缺少内核模块')
+    require(sum(p.startswith('apk/kmods/kmod-') for p in files) >= 800, '软件源模块不足 800 个')
 
 
 def stage(root, dest):
