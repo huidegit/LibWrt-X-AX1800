@@ -1,78 +1,73 @@
-# AX1800 可编译插件清单（LibWrt 25.12-nss）
+# AX1800 插件清单
 
-> **图例**：`✓` 当前固件已内置 · `○` 官方源可直接选装 · `✗` 需额外引入仓库/feed · `⚠️` 存在互斥、内存或定制丢失风险
->
-> 配置写法统一为 `CONFIG_PACKAGE_<包名>=y`；对应中文包为 `luci-i18n-<应用>-zh-cn`（仅在主包选中时生效）。
+本文按仓库配置区分“固件内置”和“可选安装”。它不是线上软件仓库的实时目录：安装前仍须确认包在目标 feed 中存在、架构匹配，并与当前固件版本及内核 ABI 兼容。
 
----
+状态标记：
+
+- **✓ 6M/12M**：仓库默认选入两种布局。
+- **◆ 12M**：仅 12M 布局选入；6M 覆盖配置会剔除该组件。
+- **○ 可选**：没有在本仓库默认配置中锁定，须按需确认 feed 与依赖。
+- **⚠ 注意**：存在资源、兼容或互斥要求。
 
 ## 1. 代理与分流
 
-| 状态 | 包名 | 用途 | 备注 |
-|:-:|---|---|---|
-| ✓ | `honk` + `luci-app-honk` | Rust 编写的 eBPF 透明代理引擎（内嵌 doona 面板 + Clash API） | 来自 `daeuniverse/openwrt-packages`（通过 `honk-prebuilt.Makefile` 打包官方静态 musl 版）；需 12M 分区 + BTF 内核；**与 OpenClash / dae 互斥** |
-| ✓ | `luci-app-openclash` | Clash/Meta 内核代理、规则分流、TUN/TPROXY 接管 | 依赖较重（`dnsmasq-full`、`ruby`、`kmod-tun`、`kmod-nft-tproxy`）；**勿与 honk 同时启用** |
-| ✓ | `luci-app-store` | iStore 应用商店，可视化安装插件 | 来自官方 `linkease/istore`；依赖 `luci-lib-taskd`、`taskd`、`xz-utils` |
-| ○ | `luci-app-homeproxy` | sing-box 内核代理，ImmortalWrt 主推 | 比 OpenClash 省内存；与其他透明代理互斥 |
-| ○ | `luci-app-v2raya` | v2rayA Web 前端 | 与上述透明代理互斥 |
-| ⚠️ | `luci-app-dae` / `daed` | dae 及其可视化面板 | 与 `honk` 挂接同一批 eBPF hook，**不可同时运行** |
-| ○ | `luci-app-filebrowser-go` | Go 版网页文件管理器 | 轻量，无 Rust 依赖 |
-| ⚠️ | `luci-app-alist` / `openlist` | 网盘聚合挂载 | 占内存，1 GiB 机型按需慎用 |
+| 状态 | 软件包 | 说明 |
+|---|---|---|
+| ✓ 6M/12M | `luci-app-openclash` | 默认镜像内置。支持规则代理及 TUN/TPROXY 接管，使用前阅读其资源与流量路径要求。 |
+| ◆ 12M | `honk`、`luci-app-honk`、`vmlinux-btf-builtin` | 12M 镜像内置；依赖 BTF/BPF 内核能力。honk 默认不自动启动。 |
+| ○ | `luci-app-homeproxy`、`luci-app-v2raya` | 可作为替代代理方案；先确认当前 feeds/固件版本提供相应包。 |
+| ⚠ | `luci-app-dae`、`daed` 及其他透明代理 | 多个代理可能竞争路由、策略规则和 eBPF hook；一次只运行一个主要流量接管方案。 |
 
----
+不要同时运行 honk 与 OpenClash，也不要把不同代理的示例规则直接叠加。启用代理后要验证 DNS、IPv4/IPv6、局域网访问及硬件转发路径。
 
-## 2. 网络与加速
+## 2. 无线与网络
 
-| 状态 | 包名 | 用途 | 备注 |
-|:-:|---|---|---|
-| ✓ | `luci-app-usteer` | 802.11k/v 双频漫游与频段引导 | 改善终端粘滞 2.4G 问题 |
-| ✓ | `luci-app-ddns` | 动态域名解析框架 | 已内置 `aliyun` / `cloudflare` / `dnspod-v3` 脚本 |
-| ✓ | `luci-app-sqm` + `sqm-scripts-nss` | 智能队列管理（压延迟/抗缓冲膨胀） | 走 NSS 硬件加速；若缺 `kmod-qca-nss-drv-qdisc` 勿开软件 SQM |
-| ✓ | `luci-app-upnp` | UPnP / NAT-PMP 自动端口映射 | 游戏/BT 场景 |
-| ✓ | `luci-app-wol` / `luci-app-wifihistory` | 网络唤醒 / 无线连接历史 | 轻量实用 |
-| ○ | `luci-app-ddns-go` | 多服务商 DDNS 守护进程 | Web 配置更直观 |
-| ○ | `luci-app-adblock-fast` | 基于 dnsmasq 的轻量 DNS 广告过滤 | 低内存占用，推荐 |
-| ○ | `luci-app-adguardhome` | 独立 DNS 服务器 + 过滤 + 统计 | 约占 50–100 MiB 内存 |
-| ○ | `luci-app-smartdns` / `https-dns-proxy` | DNS 分流缓存 / DoH 转发 | 按需与代理配合 |
-| ○ | `luci-app-nlbwmon` / `luci-app-vnstat2` | 按 IP / 接口统计流量 | 开销低 |
-| ○ | `luci-app-msd_lite` / `luci-app-udpxy` | IPTV 组播转 HTTP 单播 | 二选一 |
-| ○ | `luci-app-mwan3` / `luci-app-pbr` | 多线负载 / 策略路由 | 单线无需；与代理并用时注意规则冲突 |
-| ○ | `luci-app-acme` | Let's Encrypt 证书自动续期 | 需 80/443 或 DNS API 验证 |
-
----
+| 状态 | 软件包 | 用途与提示 |
+|---|---|---|
+| ✓ 6M/12M | `luci-app-usteer` | 802.11k/v 漫游和频段引导；效果取决于客户端支持与现场配置。 |
+| ✓ 6M/12M | `iw-full` | 无线接口和客户端状态诊断。 |
+| ✓ 6M/12M | `luci-app-ddns` 及 Aliyun、Cloudflare、DNSPod 脚本 | 动态域名配置；发布商凭据应限制权限并妥善保管。 |
+| ✓ 6M/12M | `luci-app-sqm`、`sqm-scripts-nss` | NSS 相关队列管理配置。缺少 NSS qdisc 模块或脚本时不要改用通用软件 SQM，避免流量离开 NSS 快速路径。 |
+| ✓ 6M/12M | `luci-app-upnp`、`luci-app-wol`、`luci-app-wifihistory` | 端口映射、网络唤醒和无线连接历史。仅在需要时开启端口映射服务。 |
+| ✓ 6M/12M | `kmod-nft-fullcone`、`nftables` | 防火墙及全锥 NAT 相关组件。 |
+| ○ | `luci-app-adblock-fast`、`luci-app-adguardhome`、`luci-app-smartdns`、`https-dns-proxy` | DNS 过滤或转发；检查与代理的 DNS 接管是否冲突，并观察内存占用。 |
+| ○ | `luci-app-mwan3`、`luci-app-pbr`、`luci-app-acme` | 多 WAN、策略路由或证书管理；按需添加并检查相应路由/防火墙规则。 |
 
 ## 3. 存储与文件共享
 
-| 状态 | 包名 | 用途 | 备注 |
-|:-:|---|---|---|
-| ✓ | `luci-app-samba4` | SMB/CIFS 文件共享（用户态全功能） | 兼容性好 |
-| ✓ | `luci-app-diskman` + `smartmontools` | 磁盘分区、格式化、挂载与 SMART 检测 | 配合 `automount` / `block-mount` |
-| ✓ | `kmod-usb-storage*` + `kmod-fs-*` + `kmod-nls-*` | USB 3.0 与 ext4/vfat/exfat/ntfs3/btrfs 驱动 | 外接 U 盘/移动硬盘必备 |
-| ○ | `ksmbd-server` + `luci-app-ksmbd` | 内核态 SMB3 服务 | 更快更省内存，老客户端兼容性略弱 |
-| ○ | `luci-app-aria2` / `transmission` / `qbittorrent` | 下载器 | 按内存余量选用 |
-| ○ | `hd-idle` / `luci-app-hd-idle` | 外接硬盘空闲休眠 | 移动硬盘推荐 |
-| ○ | `luci-app-rclone` / `minidlna` / `nfs` | 云盘同步 / DLNA 媒体 / NFS 共享 | 按需 |
+| 状态 | 软件包 | 用途与提示 |
+|---|---|---|
+| ✓ 6M/12M | `luci-app-samba4` | 用户态 SMB 文件共享。 |
+| ✓ 6M/12M | `luci-app-diskman`、`smartmontools` | 外接存储管理与 SMART 信息。 |
+| ✓ 6M/12M | `automount`、`block-mount` | 自动挂载及文件系统挂载支持。 |
+| ✓ 6M/12M | `kmod-usb-storage*`、`kmod-fs-*`、`kmod-nls-*` | USB 存储与所选文件系统的内核支持；可用文件系统以当前构建配置和 manifest 为准。 |
+| ○ | `ksmbd-server`、`luci-app-ksmbd` | 内核态 SMB 方案；安装前确认与 Samba 配置不会重复提供同一服务。 |
+| ○ | `transmission`、`aria2`、`qbittorrent`、`rclone`、`minidlna`、`nfs` | 下载、同步和媒体服务；1 GiB 设备应按负载与内存余量选择。 |
 
----
+## 4. 远程接入与组网
 
-## 4. 远程与组网
+| 状态 | 软件包 | 用途与提示 |
+|---|---|---|
+| ✓ 6M/12M | `tailscale`、`ca-bundle` | 内置 Tailscale 客户端；首启配置准备 `tailscale0` 网络与防火墙。登录授权、子网路由审批在 Tailscale 控制台完成。 |
+| ○ | `luci-proto-wireguard`、`wireguard-tools`、`kmod-wireguard` | 需要独立 WireGuard 配置时，先确认模块 ABI 与固件匹配。 |
+| ○ | `luci-app-zerotier`、`luci-app-openvpn`、`frpc`、`cloudflared` | 其他 VPN 或内网接入方式；只开放必要的管理入口。 |
 
-| 状态 | 包名 | 用途 | 备注 |
-|:-:|---|---|---|
-| ✓ | `tailscale` + `ca-bundle` | 官方 Tailscale 零配置组网 | 首启已自动配好 `tailscale0` 接口与防火墙；公网 IPv6 自动直连，纯 IPv4 自动打洞/DERP 兜底；首次 `tailscale up` 后全在官方控制台管理 |
-| ○ | `luci-proto-wireguard` + `wireguard-tools` + `kmod-wireguard` | WireGuard 内核态 VPN | 已从默认包移除，需要时可从官方源补装 |
-| ○ | `luci-app-zerotier` / `luci-app-openvpn` | 异地组网 / OpenVPN | 按需 |
-| ○ | `luci-app-frpc` / `cloudflared` / `sshtunnel` | 内网穿透 | 按需 |
+## 5. 系统与维护
 
----
+| 状态 | 软件包 | 用途与提示 |
+|---|---|---|
+| ✓ 6M/12M | `luci-app-store`、`luci-lib-taskd`、`taskd`、`luci-lib-xterm` | iStore 界面及任务组件，由单独锁定的官方 iStore feed 构建。 |
+| ✓ 6M/12M | `luci-ssl`、`luci-theme-argon`、中文 LuCI 语言包 | HTTPS 管理、主题与语言界面。证书警告需按实际证书配置处理。 |
+| ✓ 6M/12M | `luci-app-ttyd`、`luci-app-commands` | 网页终端和自定义命令。不要暴露到不可信 WAN。 |
+| ✓ 6M/12M | `luci-app-autoreboot`、`zram-swap`、`htop`、`nano` | 维护、压缩交换和常用命令行工具。 |
+| ○ | `luci-app-statistics`、`luci-app-watchcat`、`luci-app-package-manager` | 监控、链路恢复及图形化包管理；避免与现有自动重启策略冲突。 |
+| ⚠ | `luci-app-dockerman` | 1 GiB 内存设备运行容器时资源可能紧张；须预留足够内存和持久存储。 |
+| ⚠ | `owut`、`luci-app-attendedsysupgrade` | 这类在线重构工具不会自动复刻本仓库的设备补丁、NSS 内核和 APK 源配置；不要用它生成的通用镜像替换本项目固件。 |
 
-## 5. 系统与运维
+## 6. 安装前检查
 
-| 状态 | 包名 | 用途 | 备注 |
-|:-:|---|---|---|
-| ✓ | `luci-app-ttyd` / `luci-app-commands` | 网页终端 / 自定义命令按钮 | 注意仅限内网访问，勿暴露至 WAN |
-| ✓ | `luci-app-autoreboot` / `zram-swap` | 定时重启 / 内存压缩交换 | 日常维护 |
-| ○ | `luci-app-statistics` / `luci-app-watchcat` | collectd 性能图表 / 断网看门狗 | `watchcat` 勿与 `autoreboot` 叠加 |
-| ○ | `luci-app-package-manager` | 官方软件包管理页 | 使用 iStore 时可选作后备 |
-| ⚠️ | `luci-app-dockerman` | Docker 管理 | 1 GiB 运存余量紧张，不推荐 |
-| ⚠️ | **`luci-app-attendedsysupgrade` / `owut`** | 在线升级 | **禁止安装**：官方 ImageBuilder 会丢失全部源码定制与 NSS 内核模块 |
+1. 先确认运行固件的布局和完整版本标签。
+2. 对 `kmod-*` 核对软件源的 `kernel` 依赖与当前内核 ABI；不要混装其他构建的模块。
+3. 避免整机执行 `apk upgrade` 或 `apk upgrade --prune`。使用本项目为设备准备的源，并单独管理变更。
+4. 透明代理、SQM、UPnP 等网络功能启用后，检查实际防火墙、DNS、NSS 快速路径及外网暴露面。
+5. 安装失败或 ABI 不匹配时停止操作，不要尝试强制覆盖内核模块。

@@ -1,152 +1,38 @@
-[**[中文]**](README.md) [**[English]**](README-en.md)
+[中文说明](README.md) | **English**
 
-# OpenWrt Source Code Repository for IPQ Series Devices
+# LibWrt X AX1800
 
-### ⚠️English instructions file translated by Ai, may contain inaccuracies, welcome to raise issues
+This repository maintains a device-specific firmware build for the JDCloud AX1800 Pro (`jdcloud,re-ss-01`, `qualcommax/ipq60xx`). It is based on [LiBwrt/LibWrt `25.12-nss`](https://github.com/LiBwrt/LibWrt/tree/25.12-nss). Device configuration, build scripts, image validation, and release tooling live under `ax1800/`.
 
-## 📖 Description
+## Device and layouts
 
-This project aims to provide a fully functional OpenWrt system for Qualcomm IPQ series devices.
+- Qualcomm IPQ6000/IPQ6018 family, four Cortex-A53 cores, ath11k dual-band Wi-Fi, and NSS support.
+- This profile targets the 1 GiB hardware revision. Confirm the board revision and memory configuration before flashing a different unit.
+- **6 MiB and 12 MiB kernel layouts are not interchangeable.** The 6M image omits honk; the 12M image includes the BTF/BPF support it needs.
+- The upgrade hook checks the image layout marker, the device's `0:HLOS` and `rootfs` partition sizes, and the sysupgrade archive contents. It cannot identify every bootloader or GPT mismatch during an initial flash.
 
-Thanks to the efforts of the open-source community, this project resolves the issue where users of IPQ series devices had to sacrifice some NSS functionality or use older kernels when using OpenWrt. We have specifically integrated the NSS support code from developers [**JiaY-shi**](https://github.com/JiaY-shi) and [**qosmio**](https://github.com/qosmio), and we use LuCI and Packages from [**ImmortalWrt**](https://github.com/immortalwrt) for plugin support.
+## Build
 
-We extend our heartfelt thanks to all contributors!
+Build from the source-tree root in WSL2 Ubuntu 22.04:
 
-### 🎯 Device Support Overview
-| Target  | NSS Feature | 2.4G WiFi (NSS Offload) | 5G WiFi (NSS Offload) |
-| :------ | :---------: | :---------------------: | :-------------------: |
-| IPQ807X | ✅          | ✅                      | ✅                    |
-| IPQ60XX | ✅          | ✅                      | ✅                    |
-| IPQ50XX | ❌          | ❌                      | ❌                    |
-
----
-
-## ✨ NSS Feature Support Matrix
-
-| Feature   | IPQ807x | IPQ60xx | Feature        | IPQ807x | IPQ60xx |
-| :-------- | :-----: | :-----: | :------------- | :-----: | :-----: |
-| TUNIPIP6  |    ✅     |    ✅     | RMNET          |   🟨¹    |    ⛔²    |
-| PPPOE     |    ✅     |    ✅     | MIRROR         |    ✅     |    ✅     |
-| L2TPV2    |    ✅     |    ✅     | WIFI (AP/STA)  |    ✅     |    ✅     |
-| BRIDGE    |    ✅     |    ✅     | WIFI (WDS)     |   🟨¹    |   🟨¹    |
-| VLAN      |    ✅     |    ✅     | WIFI (MESH)    |   🟨¹    |   🟨¹    |
-| MAP_T     |    ✅     |    ✅     | WIFI (AP VLAN) |   ⚠️⁴    |   ⚠️⁴    |
-| TUN6RD    |    ✅     |    ✅     | IPSEC          |   ❌³    |   ❌³    |
-| GRE       |    ✅     |    ✅     | PVXLAN         |   ❌³    |   ❌³    |
-| PPTP      |    ✅     |    ✅     | CLMAP          |   ❌³    |   ❌³    |
-| IGS       |    ✅     |    ✅     | TLS            |   ❌³    |   ❌³    |
-| VXLAN     |    ✅     |    ✅     | CAPWAP         |   ❌³    |   ❌³    |
-| MATCH     |    ✅     |    ✅     | DTLS           |   ❌³    |   ❌³    |
-
-<br/>
-
-### **💡 Legend**
-*   ¹ 🟨 Requires **NSS firmware version 11.4** (`CONFIG_NSS_FIRMWARE_VERSION_11_4=y`)
-*   ² ⛔ Not available on this platform
-*   ³ ❌ Not available in NSS firmware versions (11.4–12.5)
-*   ⁴ ⚠️ Known issue in the ath11k driver
-
----
-
-## 📚 Wiki & FAQ
-
-- [**What is NSS?**](https://github.com/qosmio/openwrt-ipq/blob/qualcommax-6.x-nss-wifi/README.md#whats-nss)
-- [**How does OpenWrt "offload" traffic?**](https://github.com/qosmio/openwrt-ipq/blob/qualcommax-6.x-nss-wifi/README.md#how-does-openwrt-offload-traffic)
-- [**How is NSS different from OpenWrt's "offloading" options?**](https://github.com/qosmio/openwrt-ipq/blob/qualcommax-6.x-nss-wifi/README.md#how-is-nss-different-from-openwrts-offloading-options)
-- [**Do I need NSS?**](https://github.com/qosmio/openwrt-ipq/blob/qualcommax-6.x-nss-wifi/README.md#do-i-need-nss)
-- [**Does my device support NSS?**](https://github.com/qosmio/openwrt-ipq/blob/qualcommax-6.x-nss-wifi/README.md#ok-i-want-nss-does-my-device-support-it)
-- [**Important Note!**](https://github.com/qosmio/openwrt-ipq/blob/qualcommax-6.x-nss-wifi/README.md#important-note)
-
----
-
-## 🚀 How to Use
-
-### Cloud Compilation
-
-You can use the following projects for cloud compilation:
-
-- [**breeze303/openwrt-ci**](https://github.com/breeze303/openwrt-ci)
-- [**ZqinKing/wrt_release**](https://github.com/ZqinKing/wrt_release)
-- [**laipeng668/openwrt-ci-roc**](https://github.com/laipeng668/openwrt-ci-roc)
-- [**VIKINGYFY/OpenWRT-CI**](https://github.com/VIKINGYFY/OpenWRT-CI)
-
-### Local Compilation
-
-> #### **⚠️ Important Notes**
-> - **Do not compile as the `root` user!**
-> - **It is recommended to use a proxy if you have slow or restricted network access.**
-> - **Build environment requirements: At least 4GB of RAM and 25GB of free disk space.**
-> - **Default configuration:**
->   - Login IP: `192.168.1.1`
->   - Password: `none`
-
-#### 1. System Environment Preparation
-**Ubuntu 22.04 LTS** or **Debian 11** is recommended.
-
-#### 2. Install Build Dependencies
-```bash
-sudo apt update -y
-sudo apt full-upgrade -y
-sudo apt install -y ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential \
-bzip2 ccache cmake cpio curl device-tree-compiler fastjar flex gawk gettext gcc-multilib g++-multilib \
-git gperf haveged help2man intltool libc6-dev-i386 libelf-dev libglib2.0-dev libgmp3-dev libltdl-dev \
-libmpc-dev libmpfr-dev libncurses5-dev libncursesw5-dev libreadline-dev libfuse-dev libssl-dev libtool lrzsz \
-genisoimage msmtp nano ninja-build p7zip p7zip-full patch pkgconf python3 python3-pip libpython3-dev qemu-utils \
-rsync scons squashfs-tools subversion swig texinfo uglifyjs upx-ucl unzip vim wget xmlto xxd zlib1g-dev
+```sh
+git clone --filter=blob:none --single-branch -b 25.12-nss \
+  https://github.com/huidegit/LibWrt-X-AX1800.git LibWrt-X-AX1800
+cd LibWrt-X-AX1800
+sh ax1800/scripts/local-build.sh 12288  # 12M, includes honk
+# Use 6144 for the 6M layout; honk is omitted there.
 ```
 
-#### 3. Download Source Code and Configure
-```bash
-# Clone the source code
-git clone -b 25.12-nss --depth 1 --single-branch https://github.com/LiBwrt/LibWrt.git libwrt
-cd libwrt
+The script locks feed revisions and validates the generated factory and sysupgrade images. Local artifacts are written to `bin/ax1800-release/`; local builds do not publish a release. A persistent APK signing key is required if devices must keep trusting the same private package repository across releases. Configure `ROOT_PASSWORD` before building; without it, the image uses the project default `root` password, which must be changed immediately after first login.
 
-# Update feeds
-./scripts/feeds update -a && ./scripts/feeds install -a
+See the [Chinese build and operations manual](ax1800/README.md) for environment details, upgrades, package sources, and troubleshooting. Hardware layout records are in [device-partitions.md](ax1800/device-partitions.md), and package guidance is in [plugin-catalog.md](ax1800/plugin-catalog.md).
 
-# Enter the menu configuration
-make menuconfig
-```
+## CI and releases
 
-#### 4. First Compilation```bash
-# Download dependencies (multi-threaded)
-make download -j$(nproc)
+Pull requests run the quick check. Relevant changes pushed to `25.12-nss` run the default 12M verification build; they do not publish firmware. A maintainer can manually select `6144`, `12288`, or `both` in **Build AX1800**. A formal release requires a single layout, the explicit `publish` option, and a stable `APK_SIGNING_KEY` repository secret. Markdown-only changes do not start a firmware build. Upstream synchronization is manual; scheduled synchronization remains disabled.
 
-# Start compilation (single-threaded is recommended for easier debugging)
-make -j1 V=s
-```
-After compilation, the firmware will be in the `bin/targets` directory.
+## Flashing
 
-#### 5. Recompiling
-```bash
-cd libwrt
+Before flashing, confirm the device partition layout and bootloader, verify the checksum manifest, and run `verify-firmware.py` on the image. Use a factory image for initial installation or a controlled layout change; use sysupgrade only for a matching layout. Never bypass a failed check with `sysupgrade -F`.
 
-# Pull the latest code
-git fetch && git reset --hard origin/25.12-nss
-
-# Update feeds
-./scripts/feeds update -a && ./scripts/feeds install -a
-
-# Load default configuration and compile
-make defconfig
-make -j$(nproc) V=s
-```
-
-#### 6. Reconfiguring
-If you need to change the configuration, run the following commands:
-```bash
-# Clear old configuration
-rm -rf .config
-
-# Enter the menu configuration
-make menuconfig
-
-# Start compilation
-make -j$(nproc) V=s
-```
----
-
-### ⭐ Support This Project
-**If you like this project, please give it a Star on GitHub to show your support!**
-
-[![Stargazers over time](https://starchart.cc/LiBwrt-op/openwrt-6.x.svg?variant=adaptive)](https://starchart.cc/LiBwrt-op/openwrt-6.x)
+Upstream code and individual packages retain their own licenses. Review the relevant license files before redistributing a build.
