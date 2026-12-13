@@ -1,0 +1,76 @@
+#!/bin/sh
+# 保留配置升级也要执行；不能依赖旧版 .ax1800-inited。
+mark=/etc/config/.ax1800-tailscale-v1
+[ -f "$mark" ] && exit 0
+
+get() { uci -q get "$1"; }
+default() {
+	get "$1" >/dev/null || uci set "$1=$2" || exit 1
+}
+
+# 尊重已有的 tailscale0 接口名和自定义区域，不将同一接口加入第二个区域。
+iface=tailscale
+if ! get network.tailscale >/dev/null; then
+	for section in $(uci -q show network | sed -n 's/^network\.\([a-zA-Z0-9_]*\)=interface$/\1/p'); do
+		if [ "$(get "network.$section.device")" = tailscale0 ]; then
+			iface=$section
+			break
+		fi
+	done
+fi
+default "network.$iface" interface
+[ "$(get "network.$iface")" = interface ] || exit 1
+default "network.$iface.proto" none
+default "network.$iface.device" tailscale0
+uci commit network || exit 1
+
+zone=firewall.tailscale
+i=0
+while get "firewall.@zone[$i]" >/dev/null; do
+	z="firewall.@zone[$i]"
+	case " $(get "$z.network") " in
+		*" $iface "*) zone=$z; break ;;
+	esac
+	[ "$(get "$z.name")" = tailscale ] && zone=$z
+	i=$((i + 1))
+done
+
+forward() {
+	local section="firewall.${1}_to_${2}" i=0 rule
+	# LuCI 生成的匿名 forwarding 也算，不能重复添加或启用已禁用的规则。
+	while get "firewall.@forwarding[$i]" >/dev/null; do
+		rule="firewall.@forwarding[$i]"
+		if [ "$(get "$rule.src")" = "$1" ] && [ "$(get "$rule.dest")" = "$2" ]; then
+			return 0
+		fi
+		i=$((i + 1))
+	done
+	default "$section" forwarding
+	[ "$(get "$section")" = forwarding ] || exit 1
+	default "$section.src" "$1"
+	default "$section.dest" "$2"
+}
+
+default "$zone" zone
+[ "$(get "$zone")" = zone ] || exit 1
+default "$zone.name" tailscale
+if [ "$(get "$zone.name")" = tailscale ]; then
+	case " $(get "$zone.network") " in
+		*" $iface "*) ;;
+		*) uci add_list "$zone.network=$iface" || exit 1 ;;
+	esac
+	default "$zone.input" ACCEPT
+	default "$zone.output" ACCEPT
+	default "$zone.forward" ACCEPT
+	default "$zone.masq" 1
+	default "$zone.mtu_fix" 1
+	forward tailscale lan
+	forward lan tailscale
+	forward tailscale wan
+fi
+uci commit firewall || exit 1
+if [ -x /etc/init.d/tailscale ]; then
+	/etc/init.d/tailscale enable || exit 1
+fi
+touch "$mark" || exit 1
+exit 0

@@ -1,0 +1,80 @@
+#!/bin/sh
+# 首次启动时 ath11k 可能只注册了一个频段。只重试缺失的默认 AP。
+pending=/etc/config/.ax1800-wifi-pending
+[ -f "$pending" ] || exit 0
+
+configure() {
+	uci set "$dev.disabled=0" || return 1
+	uci set "$dev.country=CN" || return 1
+	uci set "$dev.channel=auto" || return 1
+	case "$band" in
+		2g)
+			# 2.4G 只跑 20MHz：40MHz 在拥挤环境里反而更慢。
+			# 用 HE20 而不是 HT20——HT20 会让 mac80211 不开 ieee80211ax，2.4G 退回 11n（≈144Mbps 上限）
+			uci set "$dev.htmode=HE20" || return 1
+			uci set "$dev.noscan=0" || return 1
+			;;
+		5g)
+			# 5G 跑 HE80：160MHz 在 IPQ6000 上受 DFS/干扰影响，实测更差
+			uci set "$dev.htmode=HE80" || return 1
+			# 受限 ACS：候选限在非 DFS 集合（真机 2026-11-08 实测 auto 会落在
+			# DFS 信道 60，不支持 DFS 的手机/网卡完全看不到 5G SSID）。
+			# channels 是 list 选项：先清再逐条 add_list，保证重跑幂等。
+			uci -q delete "$dev.channels" 2>/dev/null
+			uci add_list "$dev.channels=149" || return 1
+			uci add_list "$dev.channels=153" || return 1
+			uci add_list "$dev.channels=157" || return 1
+			uci add_list "$dev.channels=161" || return 1
+			;;
+	esac
+	uci set "$iface.ssid=CLI" || return 1
+	uci set "$iface.key=12345678" || return 1
+	# WPA2-PSK + WPA3-SAE 混合；需要 wpad-openssl（目标默认，支持 SAE）
+	uci set "$iface.encryption=sae-mixed" || return 1
+	# 11k/11v 开（配合 usteer 做频段引导），11r 关（单机用不上，老设备还可能连不上）
+	uci set "$iface.ieee80211k=1" || return 1
+	uci set "$iface.bss_transition=1" || return 1
+	uci set "$iface.ieee80211r=0" || return 1
+	# SAE 需要 PMF 能力，用可选（1）而不是强制（2），兼容老客户端
+	uci set "$iface.ieee80211w=1" || return 1
+	uci set "$iface.isolate=0" || return 1
+	uci commit wireless || return 1
+	for key in "$dev.channel" "$dev.htmode" "$iface.ssid" "$iface.encryption" "$iface.key"; do
+		value=$(uci -q get "$key") || return 1
+		case "$value" in ''|*"'"*) return 1 ;; esac
+	done
+}
+
+# mac80211.uc 只为未登记的 phy 创建 radioN / default_radioN。
+wifi config >/dev/null 2>&1
+ready_2g=0
+ready_5g=0
+changed=0
+for radio in $(uci -q show wireless | sed -n 's/^wireless\.\([a-zA-Z0-9_]*\)=wifi-device$/\1/p'); do
+	dev="wireless.$radio"
+	band=$(uci -q get "$dev.band")
+	case "$band" in 2g|5g) ;; *) continue ;; esac
+	iface="wireless.default_$radio"
+	[ "$(uci -q get "$iface")" = wifi-iface ] || continue
+	[ "$(uci -q get "$iface.device")" = "$radio" ] || continue
+	[ "$(uci -q get "$iface.mode")" = ap ] || continue
+	if [ ! -f "$pending.$radio" ]; then
+		# 迟到的 AP 可能已被用户配置过，只接管系统生成的默认值。
+		case "$(uci -q get "$iface.ssid"):$(uci -q get "$iface.encryption")" in
+			LibWrt:none|OpenWrt:none)
+				configure || exit 1
+				changed=1 ;;
+			:*) continue ;;
+		esac
+		touch "$pending.$radio" || exit 1
+	fi
+	case "$band" in 2g) ready_2g=1 ;; 5g) ready_5g=1 ;; esac
+done
+if [ "$changed" = 1 ]; then
+	wifi reload >/dev/null 2>&1 || wifi up >/dev/null 2>&1
+fi
+if [ "$ready_2g$ready_5g" != 11 ]; then
+	echo '[ax1800] 等待 2.4G 和 5G 的无线接口，下次开机仅补缺失项'
+	exit 1
+fi
+rm -f "$pending" "$pending".*
