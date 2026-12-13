@@ -578,7 +578,7 @@ echo "[+] apk 源已备好：$OUT（分支 apk-repo，待推送）"
 			up=$(git ls-remote https://github.com/LiBwrt/LibWrt.git refs/heads/25.12-nss 2>/dev/null | awk '{print $1}' | cut -c1-12)
 			[ -n "$up" ] && echo "- 上游基线: $up"
 		fi
-		echo "- honk（eBPF 透明代理）与 Tailscale 已内置；全量 kmod 见 apk 源"
+		echo "- honk（eBPF 透明代理）、OpenClash 与 Tailscale 已内置；全量 kmod 见 apk 源"
 		if [ -n "$UPFETCH" ]; then
 			echo
 			echo "## 上游更新（自上次构建以来）"
@@ -605,8 +605,13 @@ echo "[+] apk 源已备好：$OUT（分支 apk-repo，待推送）"
 	echo "- 12M 表：U-Boot \`/firmware.html\` 刷 \`*factory.bin\`"
 	echo "- 已在本固件上：LuCI 升级或用 \`sysupgrade *sysupgrade.bin\`"
 	echo
+	echo "## ⚠️ 刷前校验（强制）"
+	echo "- 先比对清单：\`sha256sum -c sha256sums --ignore-missing\`"
+	echo "- 再验元数据：\`python3 verify-firmware.py <镜像.bin>\`，必须输出 \`CRC … 匹配\`"
+	echo "- \`fwtool -i\` 报 \`CRC error\` 的镜像**一律重新下载**；**禁止 \`sysupgrade -F\`**（会先把内核分区头清零，坏内核必砖）"
+	echo
 	echo "## root 密码"
-	echo "- 默认 root/root，刷完请立即修改"
+	echo "- 默认 root/root（仅 SHA-512 哈希入固件），刷完请立即修改"
 } > bin/release-notes.md
 cat bin/release-notes.md
 
@@ -618,7 +623,4 @@ echo "apk源:  $OUT  (分支 apk-repo，已 commit 待推送)"
 echo "说明:   $PWD/bin/release-notes.md"
 echo
 echo "===== 下一步（在 Windows Git Bash 里执行）====="
-echo "1. 推 apk 源（首次用 -f 覆盖旧分支）："
-echo "   git -C \"//wsl.localhost/Ubuntu-22.04/root/LibWrt/bin/apk-repo-out\" push -f https://github.com/${REPO_SLUG}.git apk-repo"
-echo "2. 发 Release："
-echo "   gh release create ax1800-<日期>-local --repo ${REPO_SLUG} --notes-file \"//wsl.localhost/Ubuntu-22.04/root/LibWrt/bin/release-notes.md\" \"//wsl.localhost/Ubuntu-22.04/root/LibWrt/$T/*factory.bin\" \"//wsl.localhost/Ubuntu-22.04/root/LibWrt/$T/*sysupgrade.bin\" \"//wsl.localhost/Ubuntu-22.04/root/LibWrt/$T/*.manifest\" \"//wsl.localhost/Ubuntu-22.04/root/LibWrt/$T/sha256sums\""
+echo "sh ax1800/scripts/publish.sh"

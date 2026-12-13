@@ -29,12 +29,14 @@ gh release create "$TAG" --repo "$REPO_SLUG" \
 
 echo "[3/3] 上传资产（--clobber 覆盖旧资产；大文件易被代理掐断，逐个重试）…"
 rm -rf assets-push && mkdir assets-push
-cp "$T"/*factory.bin "$T"/*sysupgrade.bin "$T"/*.manifest "$T/sha256sums" assets-push/
+cp "$T"/*factory.bin "$T"/*sysupgrade.bin "$T"/*.manifest "$T/sha256sums" \
+   "$WSL/ax1800/scripts/verify-firmware.py" assets-push/
 cd assets-push
 for f in libwrt-qualcommax-ipq60xx-jdcloud_re-ss-01-squashfs-factory.bin \
          libwrt-qualcommax-ipq60xx-jdcloud_re-ss-01-squashfs-sysupgrade.bin \
          libwrt-qualcommax-ipq60xx-jdcloud_re-ss-01.manifest \
-         sha256sums; do
+         sha256sums \
+         verify-firmware.py; do
 	ok=0
 	for i in 1 2 3 4 5; do
 		if gh release upload "$TAG" --repo "$REPO_SLUG" --clobber "$f" 2>/dev/null; then
