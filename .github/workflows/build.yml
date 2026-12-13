@@ -3,7 +3,7 @@ name: Build AX1800
 # 本仓库就是 LibWrt 25.12-nss 源码树（fork），构建时直接编当前 commit。
 # 配置全部在 ax1800/ 下，根目录的 .github 与 ax1800/ 不参与 OpenWrt 构建。
 #
-# PR 只跑快速检查，默认分支只编译验证。正式发布须手动选择单一布局。
+# PR 只跑快速检查；默认分支构建通过后自动发布 12M 固件与 APK 源。
 # 上游同步由 sync-upstream.yml 负责，目前暂停定时同步及合并后自动构建。
 
 on:
@@ -39,7 +39,7 @@ on:
       - 'target/linux/qualcommax/ipq60xx/base-files/lib/upgrade/platform.sh'
 
 concurrency:
-  group: ax1800-${{ github.event.pull_request.number || (inputs.publish && 'release') || github.ref }}
+  group: ax1800-${{ github.event.pull_request.number || ((github.event_name == 'push' || inputs.publish) && 'release') || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -82,7 +82,7 @@ jobs:
     timeout-minutes: 350
     env:
       KS: ${{ matrix.kernel_size }}
-      AX1800_VERIFY_ONLY: ${{ inputs.publish && '0' || '1' }}
+      AX1800_VERIFY_ONLY: ${{ (github.event_name == 'push' || inputs.publish) && '0' || '1' }}
     steps:
       - name: 腾磁盘
         # 不用 easimon/maximize-build-space：它要重做 LVM，实测把根分区缩到装不下
@@ -318,7 +318,7 @@ jobs:
       - name: 写入 apk 签名密钥
         env:
           KEY: ${{ secrets.APK_SIGNING_KEY }}
-          PUBLISH: ${{ inputs.publish }}
+          PUBLISH: ${{ github.event_name == 'push' || inputs.publish }}
         run: |
           set -eu
           if [ -n "$KEY" ]; then
@@ -369,7 +369,7 @@ jobs:
       - name: 上传 artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ax1800-${{ inputs.publish && 'release' || 'verify' }}-${{ env.KS }}k-${{ github.run_number }}-${{ github.run_attempt }}
+          name: ax1800-${{ (github.event_name == 'push' || inputs.publish) && 'release' || 'verify' }}-${{ env.KS }}k-${{ github.run_number }}-${{ github.run_attempt }}
           path: |
             .build-exit
             .build-ready
@@ -380,7 +380,7 @@ jobs:
 
   publish:
     needs: [check, build]
-    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/25.12-nss' && inputs.kernel_size != 'both'
+    if: github.ref == 'refs/heads/25.12-nss' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish && inputs.kernel_size != 'both'))
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
