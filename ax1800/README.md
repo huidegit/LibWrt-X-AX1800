@@ -20,15 +20,22 @@
 | `ax1800/config/apk-repo.config` | 自建 `apk` 源签名开关（`CONFIG_SIGNED_PACKAGES=y`） |
 | `ax1800/config/feeds.lock.json` | 全部 10 个外部源的 **40 位完整 SHA** 钉子（本地与 CI 共用单一事实源；删除该文件即恢复浮动更新） |
 | `ax1800/patches/honk-prebuilt.Makefile` | 官方预编译 `honk-core`（`aarch64-unknown-linux-musl-full`，含 SHA256 校验）打包规则 |
-| `ax1800/files/etc/uci-defaults/99-ax1800` | 首启配置：时区、源钉扎、root 密码哈希写入 `/etc/shadow`、LAN/WAN/IPv6、NAT1、`Tailscale` 接口与防火墙、Wi-Fi、主题 |
+| `ax1800/files/etc/uci-defaults/99-ax1800` | 首启配置：时区、源钉扎、root 密码哈希写入 `/etc/shadow`、LAN/WAN/IPv6、NAT1、主题 |
+| `ax1800/files/etc/uci-defaults/99-ax1800-tailscale` | 按版本补充 Tailscale 网络、区域与转发 |
+| `ax1800/files/etc/uci-defaults/99-ax1800-wifi` | 仅全新安装初始化无线，热插拔补频段并在本次启动内退避重试 |
+| `ax1800/files/usr/libexec/ax1800-wifi` | 幂等双频初始化；尊重用户自定义配置，锁定并发首启 |
+| `ax1800/files/lib/upgrade/zz-ax1800.sh` | 升级前核对固件布局、eMMC 分区及 sysupgrade 文件边界 |
+| `ax1800/files/usr/sbin/ax1800-status` | 只读查看设备运行、NSS/ECM、温度、内存、Wi-Fi 和 UDP GRO 状态 |
 | `ax1800/files/etc/uci-defaults/zz-ax1800` | 排在 `99-default-settings-chinese` 之后重放 IPv6 / 中文语言 / `usteer` 菜单汉化 |
 | `ax1800/files/etc/hotplug.d/iface/99-ax1800-udpgro` | WAN/WAN6 `ifup` 时自动开启网卡 UDP GRO 转发（提升 `Tailscale` 直连吞吐） |
 | `ax1800/files/etc/rc.local` | 开机包源自愈（防 `mirrors.vsean.net` 回归） |
 | `ax1800/files/etc/apk/repositories.d/distfeeds.list` | 静态 `distfeeds` 覆盖，剔除上游死链 |
 | `ax1800/scripts/local-build.sh` | **WSL2 本地一键构建**：feeds 清理与锁定 → 配置 → 编译 → 多重校验 → 差分签名 `apk-repo` |
-| `ax1800/scripts/publish.sh` | **Windows 侧发布**：推送 `apk-repo` 分支 + 单条目 Release（`ax1800-local`） |
+| `ax1800/scripts/publish.sh` | **Git Bash / CI 发布**：核对快照、上传草稿、追加本轮软件源、公开 Release |
 | `ax1800/scripts/set-kernel-size.sh` | 精确改写 `jdcloud_re-ss-01` 的 `KERNEL_SIZE`（6144k / 12288k） |
 | `ax1800/scripts/verify-firmware.py` | **刷前完整性校验**：校验 `fwtool` 元数据 trailer CRC-32 与可选 SHA256 |
+| `ax1800/scripts/kernel_checks.py` | 绑定实际内核配置、manifest 与 kmod 软件源，报告缺失可选模块 |
+| `ax1800/scripts/quick-check.sh` | PR 快速检查工作流、shell、镜像校验及升级边界 |
 
 ---
 
@@ -39,7 +46,7 @@
 - **环境要求**：源码放在 WSL `ext4` 分区（切勿放 `/mnt/c`）；建议 16 核 / 20G 内存 / 60G 磁盘；编译依赖见 `.github/workflows/build.yml` 的 `apt` 列表；签名私钥 `private-key.pem` 放源码树根（已 `.gitignore`）。
 
 ```sh
-git clone --depth 1 -b 25.12-nss https://github.com/huidegit/LibWrt-X-AX1800.git ~/LibWrt
+git clone --filter=blob:none --single-branch -b 25.12-nss https://github.com/huidegit/LibWrt-X-AX1800.git ~/LibWrt
 cd ~/LibWrt
 sh ax1800/scripts/local-build.sh 12288        # 12M 表（honk 必须）；原厂 6M 表传 6144
 ```
@@ -48,7 +55,10 @@ sh ax1800/scripts/local-build.sh 12288        # 12M 表（honk 必须）；原�
 1. **40 位完整 SHA 锁定与二次构建防撞**：更新 feeds 前清理上次 `sed` 残留，按 `feeds.lock.json` 40 位完整 SHA 精确 fetch/checkout 后执行 `feeds update -i` 重建索引（本地与 GitHub Actions 完全同源）。
 2. **Rust / Go 工具链防雷**：Rust 关闭 `download-ci-llvm` 并设 `x.py -j 4` 防 OOM；Go 自动将 `GOTOOLCHAIN=local` 改为 `auto` 防小版本拒编。
 3. **SHA-512 密码哈希注入**：用 `openssl passwd -6` 在构建期生成哈希注入 `99-ax1800`，只读 `/rom` 与公开固件中不留任何明文密码（可通过 `ROOT_PASSWORD=xxx` 自定义）。
-4. **五重产物校验**：FIT/SquashFS 边界校验 → `fwtool -i` 元数据 CRC 校验 → 内核 `CONFIG_SKB_RECYCLER=y` 校验 → 内核 `honk` 硬依赖（`DEBUG_INFO_BTF` / `BPF_SYSCALL` / `BPF_JIT` / `CGROUP_BPF` / `NET_NS`）编译期断言 → `unsquashfs` 解包清单与源地址校验。
+4. **镜像检查**：两种镜像均须通过 `fwtool -i /dev/null <镜像>`、CRC、布局标记、机型和源码修订号校验。按实际布局比较 FIT、SquashFS 与升级包中的内核和根文件系统。检查镜像内的脚本与源地址，6M 禁止包含 honk 组件，12M 要求 honk 及对应内核能力。
+5. **构建与发布分离**：`bin/ax1800-release/` 下的 `assets/` 为最终文件，`apk/` 为对应的软件源。`build.json` 绑定提交、布局、内核 ABI、标签和每个文件的 SHA-256。`local-build.sh` 启动时撤销旧成功标记；只有本轮成功、快照完整才可发布。
+6. **升级前布局保护**：factory/sysupgrade 元数据包含 6M 或 12M 标记。路由器读取 GPT 中的 `0:HLOS` 和 `rootfs` 容量，再用 `tar` 核对真实内核及根文件系统大小；布局不符、缺少标记、旧版固件或文件超限时拒绝升级。旧设备须先从 U-Boot `/firmware.html` 刷入与现有 GPT 匹配的新 factory 固件。这只能保护后续升级，不能代替刷机前确认 GPT 和 U-Boot。
+7. **模块完整性**：以 `.vermagic` 精确选择内核配置；12M 缺少 honk 所需 BTF/BPF 时停止发布；镜像必需模块、内核 ABI、索引版本须一致。缺少的可选 kmod 数量及明细写入 `assets/kmods.json`。
 
 ### 2.2 发布（Windows Git Bash）
 
@@ -56,11 +66,19 @@ sh ax1800/scripts/local-build.sh 12288        # 12M 表（honk 必须）；原�
 sh ax1800/scripts/publish.sh
 ```
 
-固定更新单条目 Release（tag `ax1800-local`，资产 `--clobber` 覆盖）并强制推送单提交孤儿分支 `apk-repo`。
+Windows 侧需有 Python 3、Git 和已登录的新版 GitHub CLI（支持返回资产 `digest`）。默认从 `//wsl.localhost/Ubuntu-22.04/root/LibWrt` 读取；也可传入其他构建根目录。对于 WSL 的 `/root` 路径，脚本使用 `wsl.exe` 以该发行版的 root 用户读取构建快照，不需要更改目录权限。先将构建所用提交推送到本仓库。
+
+发布时先复制到临时目录并校验全部文件，随后上传带 `6M` 或 `12M` 的独立草稿，核对 GitHub 返回的每个 SHA-256。所有资产就绪后才将该轮软件源追加到 `apk-repo`，再将草稿公开，标签指向实际构建的提交。上传中断可对同一快照重新执行脚本，已公开版本不会被覆盖。
 
 ### 2.3 GitHub Actions（备用）
 
-Actions → **Build AX1800 12M** → Run workflow（默认 `kernel_size=12288`）。Release 会自动附带 `verify-firmware.py` 与刷前校验说明。
+PR 只跑快速检查，纯文档改动不触发编译。合入 `25.12-nss` 后默认构建验证 12M 版本，但不创建 Release、不推送 APK 源；固件与匹配 APK 源作为 `verify` artifact 保留。Actions → **Build AX1800** 可选 `6144`、`12288` 或 `both` 并行验收。只有从默认分支选择单一布局并勾选 `publish` 后，独立发布任务才获得写权限。正式发布必须配置稳定的 `APK_SIGNING_KEY` Secret；未发布验证构建使用临时密钥，不能作为正式可更新固件。
+
+Actions 缓存的 `prefix: '.'` 指向源码根目录；两个布局共用 host/target toolchain 缓存，不缓存布局相关镜像和 target 软件包。SSH 执行 `ax1800-status` 可查看 `/sys/kernel/debug/ecm` 加速连接数、NSS、内存、温度和无线客户端速率；查看 ECM 计数前需确认 debugfs 已挂载。
+
+构建机有 `staging_dir/host/bin/fwtool` 后，可在仓库根目录执行 `python3 -B -m unittest discover -s ax1800/tests`。也可用 `FWTOOL` 指定工具路径。用例使用临时镜像和模拟的 GitHub 响应，不会实际发布。
+
+构建开始时使用源码提交与 `LiBwrt/LibWrt:25.12-nss` 的 `merge-base` 固定实际合入的上游提交。旧浅克隆会先补齐提交历史。手动同步按 Git 历史判断是否需要合并；只有成功发布了默认分支包含的提交后才推进 `.upstream-state`，并检查并发更新。定时同步与合并后自动构建仍暂停。
 
 ---
 
@@ -68,9 +86,10 @@ Actions → **Build AX1800 12M** → Run workflow（默认 `kernel_size=12288`�
 
 ### 3.1 首启脚本执行顺序
 
-1. `99-ax1800`：设置主机名/时区、钉扎 `apk_mirror`、设置 `root` 密码、配置 LAN/WAN/IPv6、开启全锥 NAT1、自动创建 `network.tailscale` 与 `firewall.tailscale`（放行 `tailscale <-> lan`、`tailscale -> wan`）、配置双频合一 Wi-Fi（`CLI` / `12345678` / `sae-mixed` / 非 DFS 5G 信道）、启用 `usteer` 与 `tailscale` 自启，并执行双 radio 与引号自检。
-2. `99-default-settings-chinese`（上游包）：此时 `apk_mirror` 已被钉扎，但会重置部分 `dhcp.lan` 与 `luci.main.lang`。
-3. `zz-ax1800`：在最后重放 IPv6（RA + Stateful DHCPv6）、`zh-cn` 语言与 `usteer` 菜单汉化，并清理 LuCI 缓存。
+1. `99-ax1800`：首次设置主机名、时区、源、密码、LAN/WAN/IPv6、NAT、主题和 `usteer`。写入 `.ax1800-inited` 后不因无线设备迟到而重复执行。
+2. `99-ax1800-tailscale`：独立检查 `.ax1800-tailscale-v1`，保留旧版配置升级也会执行。补充缺失的接口、区域和转发，保留已配置的值与匿名规则。已归入其他自定义区域的接口沿用原策略。
+3. `99-ax1800-wifi`：全新安装时为 2.4G、5G 配置双频合一与非 DFS 信道；每个 radio 单独记录进度。缺少对应的 AP 时下次启动再补，已完成的 SSID 与信道保持不变。
+4. `99-default-settings-chinese`（上游包）运行后，`zz-ax1800` 仅在全新安装时重放 IPv6 和中文语言设置，并处理 `usteer` 菜单汉化。
 
 ### 3.2 honk（eBPF 透明代理）
 
@@ -80,7 +99,7 @@ Actions → **Build AX1800 12M** → Run workflow（默认 `kernel_size=12288`�
 
 ### 3.3 Tailscale（替代 WireGuard）
 
-- 仅内置 ImmortalWrt 官方 `tailscale`（零第三方 LuCI 依赖），`99-ax1800` 已自动配好 `tailscale0` 接口与防火墙。
+- 仅内置 ImmortalWrt 官方 `tailscale`（零第三方 LuCI 依赖），`99-ax1800-tailscale` 已自动配好 `tailscale0` 接口与防火墙。
 - 刷机后在 SSH 或 `ttyd` 网页终端执行一次授权：
   ```sh
   /etc/init.d/tailscale start
@@ -110,12 +129,14 @@ Actions → **Build AX1800 12M** → Run workflow（默认 `kernel_size=12288`�
 
 ```sh
 sha256sum -c sha256sums --ignore-missing
-python3 ax1800/scripts/verify-firmware.py libwrt-qualcommax-ipq60xx-jdcloud_re-ss-01-squashfs-sysupgrade.bin
+python3 verify-firmware.py *-squashfs-sysupgrade.bin
 ```
 
-`verify-firmware.py` 使用纯 Python 标准库校验 `FWx0` trailer 的 CRC-32 与 JSON 元数据，Windows/Linux 均可直接运行。校验不通过的镜像必须重新下载，严禁 `sysupgrade -F`。
+将同一版本的镜像、校验脚本和清单放在同一目录，确认镜像本身显示 `OK`。`verify-firmware.py` 从文件末尾校验 `FWx0` 块、CRC-32、JSON、机型、平台和布局标记；支持结尾的签名块（仅检查结构与 CRC，不做公钥验签）。可用 `--expect <sha256>` 加验指定摘要，或用 `--json` 逐文件输出。只有其他无元数据格式才用 `--sha-only --expect <sha256>`。校验不通过的镜像必须重新下载，严禁 `sysupgrade -F`。新版 sysupgrade 会同时核对 GPT 实际容量和内核/rootfs 边界。旧版固件没有布局标记，会被安全拒绝；先在 U-Boot 用与已确认 GPT 匹配的新版 factory 固件升级，再使用 sysupgrade。
 
 ### 5.2 运行时软件源
+
+固件固定使用 `apk-repo/builds/<本次标签>/{target,kmods}/packages.adb`。发布前校验索引签名，并核对所有 kmod 依赖和固件 manifest 的完整内核 ABI。保留历史目录和旧版根路径，仍有设备使用的版本不能清理。
 
 | 文件 | 源内容 |
 |---|---|
@@ -140,7 +161,7 @@ python3 ax1800/scripts/verify-firmware.py libwrt-qualcommax-ipq60xx-jdcloud_re-s
 | 项目 | 借鉴内容 |
 |---|---|
 | [natserver/istoreos](https://github.com/natserver/istoreos) / [NatserverWrt](https://github.com/natserver/NatserverWrt) | `unsquashfs` 镜像内容自检、CRLF 守卫、上游版本去重 |
-| [EmptyGhost/LibWrt-JDC-RE-SS-01-CI](https://github.com/EmptyGhost/LibWrt-JDC-RE-SS-01-CI) | 单条目 Release 模式、`HiGarfield/cachewrtbuild` 缓存 |
+| [EmptyGhost/LibWrt-JDC-RE-SS-01-CI](https://github.com/EmptyGhost/LibWrt-JDC-RE-SS-01-CI) | `HiGarfield/cachewrtbuild` 缓存 |
 | [cookorz1/ax1800pro-cookwrt](https://github.com/cookorz1/ax1800pro-cookwrt) | `feeds.lock.json` 可复现构建思路 |
 | [ZqinKing/wrt_release](https://github.com/ZqinKing/wrt_release) | 1GB 内存画像三件套、SKB 回收器、NSS Mesh/组播卸载 |
 | [daeuniverse/openwrt-packages](https://github.com/daeuniverse/openwrt-packages) | `honk` / `luci-app-honk` / `vmlinux-btf-builtin` 官方 OpenWrt 包装 |

@@ -7,6 +7,9 @@
 /.config.old
 /.toolchain_build_ver
 /bin
+/.build-exit
+/.build-ready
+/.ax1800-build.lock
 /build_dir
 /staging_dir
 /tmp
