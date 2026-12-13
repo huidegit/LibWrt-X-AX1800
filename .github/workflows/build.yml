@@ -396,7 +396,7 @@ jobs:
       - name: 下载通过校验的完整发布快照
         uses: actions/download-artifact@v4
         with:
-          name: ax1800-release-${{ inputs.kernel_size }}k-${{ github.run_number }}-${{ github.run_attempt }}
+          name: ax1800-release-${{ inputs.kernel_size || '12288' }}k-${{ github.run_number }}-${{ github.run_attempt }}
           path: ${{ github.workspace }}
       - name: 发布版本固件和 APK 源
         env:
