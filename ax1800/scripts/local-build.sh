@@ -61,7 +61,12 @@ rm -rf files
 # ---------- 1. feeds ----------
 step "1. 更新 feeds（上游 + 官方 iStore 源 + daeuniverse/honk）"
 cp feeds.conf.default feeds.conf
-./scripts/feeds update -a
+# 上次构建的 sed（剥 PKG_MIRROR_HASH / 改 rust Makefile）会让 git pull 拒绝合并 → 更新前先丢弃 feed 工作区改动。
+for d in feeds/*/; do
+	[ -d "$d/.git" ] && git -C "$d" checkout -f -- . >/dev/null 2>&1 || true
+done
+./scripts/feeds update -a \
+	|| echo "[w] feeds update 有失败项（通常是上次锁定 SHA 造成的 detached HEAD），继续用 feeds.lock 钉子"
 
 # feeds.lock：把所有 feed 钉到已知良好提交（构建完全可复现）。
 # 删除 ax1800/config/feeds.lock.json 即恢复浮动更新。
@@ -90,6 +95,15 @@ for m in feeds/nss_packages/*/Makefile; do
 done
 echo "[+] nss_packages 的锁定哈希已剥离（git 型包）"
 
+# rust 的 LLVM 预编译产物（ci-artifacts.rust-lang.org）有时效，过期即 404。
+# 关闭 download-ci-llvm 改为源码编 LLVM，且 x.py 限 4 线程防并行链接打爆 20G 内存导致 WSL 崩溃。
+sed -i 's/--set=llvm.download-ci-llvm=true/--set=llvm.download-ci-llvm=false/' \
+	feeds/packages/lang/rust/Makefile
+sed -i 's/x.py --ci false/x.py -j 4 --ci false/' feeds/packages/lang/rust/Makefile
+grep -q 'download-ci-llvm=false' feeds/packages/lang/rust/Makefile \
+	&& echo "[+] rust 改为本地编译 LLVM（-j 4）" \
+	|| echo "[w] rust Makefile 补丁没打上（上游格式变了？）"
+
 echo 'src-git istore https://github.com/linkease/istore.git' >> feeds.conf
 ./scripts/feeds update istore
 # 这棵树的 scripts/feeds 不支持 ;<sha> 直拼（会被当分支名 clone 失败），更新后手动钉住
@@ -103,7 +117,18 @@ rm -rf package/luci-theme-argon package/luci-app-argon-config
 git init -q package/luci-theme-argon
 git -C package/luci-theme-argon remote add origin https://github.com/jerrykuku/luci-theme-argon.git
 echo "[i] 拉取 argon pinned commit…"
-git -C package/luci-theme-argon fetch --depth 1 origin 18aebbe2a76f1047a8fd5d1ff26bf7c0e7eb834d
+# 代理偶发抖动会让 fetch 报 "could not read Username"（服务端瞬时 401）——重试 3 次
+argon_ok=0
+for i in 1 2 3; do
+	if GIT_TERMINAL_PROMPT=0 git -C package/luci-theme-argon fetch -q --depth 1 \
+		origin 18aebbe2a76f1047a8fd5d1ff26bf7c0e7eb834d; then
+		argon_ok=1
+		break
+	fi
+	echo "[w] argon 拉取失败（第 $i 次），重试…"
+	sleep 3
+done
+[ "$argon_ok" = 1 ] || { echo "[x] argon 拉取失败（3 次）" >&2; exit 1; }
 git -C package/luci-theme-argon checkout -q FETCH_HEAD
 test -f package/luci-theme-argon/Makefile || { echo "[x] argon Makefile 缺失" >&2; exit 1; }
 grep -q 'PKG_VERSION:=3' package/luci-theme-argon/Makefile
@@ -116,7 +141,17 @@ rm -rf package/daeuniverse
 git init -q package/daeuniverse
 git -C package/daeuniverse remote add origin https://github.com/daeuniverse/openwrt-packages.git
 echo "[i] 拉取 daeuniverse/openwrt-packages pinned commit…"
-git -C package/daeuniverse fetch --depth 1 origin 2feceaca37f9f54754a95a574a86220f508854ac
+dae_ok=0
+for i in 1 2 3; do
+	if GIT_TERMINAL_PROMPT=0 git -C package/daeuniverse fetch -q --depth 1 \
+		origin 2feceaca37f9f54754a95a574a86220f508854ac; then
+		dae_ok=1
+		break
+	fi
+	echo "[w] daeuniverse 拉取失败（第 $i 次），重试…"
+	sleep 3
+done
+[ "$dae_ok" = 1 ] || { echo "[x] daeuniverse 拉取失败（3 次）" >&2; exit 1; }
 git -C package/daeuniverse checkout -q FETCH_HEAD
 # 只保留 honk 相关四个包，移除不需要的 dae / luci-app-dae / vmlinux-btf（外部 BTF 下载包）
 rm -rf package/daeuniverse/dae package/daeuniverse/luci-app-dae package/daeuniverse/vmlinux-btf
@@ -250,6 +285,38 @@ echo "内核 FIT: ${fit} 字节 / ${lim} 字节分区"
 sq=$(od -An -tx1 -j"$lim" -N4 "$f" | tr -d ' \n')
 [ "$sq" = "68737173" ] || { echo "[x] ${KS}k 处不是 hsqs（$sq），内核/rootfs 边界异常" >&2; exit 1; }
 echo "[+] 边界正确"
+
+	# ---------- 元数据自检（2026-11-12 刷机事故后加）：fwtool trailer CRC ----------
+	# 构建侧坏镜像在这里拦住；下载侧坏文件靠 ax1800/scripts/verify-firmware.py。
+	FT=staging_dir/host/bin/fwtool
+	if [ -x "$FT" ]; then
+		for img in "$T"/*jdcloud_re-ss-01-squashfs-*.bin; do
+			if [ "$(tail -c 16 "$img" | head -c 4)" = "FWx0" ]; then
+				if "$FT" -i "$img" >/dev/null 2>&1; then
+					echo "[+] metadata CRC OK: $(basename "$img")"
+				else
+					echo "[x] metadata CRC 失败: $img" >&2
+					exit 1
+				fi
+			else
+				echo "[w] 无 FWx0 trailer，跳过: $(basename "$img")"
+			fi
+		done
+	else
+		echo "[w] 找不到 host fwtool，跳过元数据自检"
+	fi
+
+	# ---------- 内核配置自检：SKB 回收器是否真的编进内核 ----------
+	KC=$(ls build_dir/target-*/linux-*/linux-*/.config 2>/dev/null | head -1)
+	if [ -n "$KC" ]; then
+		if grep -q '^CONFIG_SKB_RECYCLER=y' "$KC"; then
+			echo "[+] 内核 SKB_RECYCLER=y（$(basename "$(dirname "$KC")")）"
+		else
+			echo "[w] 内核 SKB_RECYCLER 未启用（$KC）——性能优化项，非致命" >&2
+		fi
+	else
+		echo "[w] 没找到内核 .config，跳过 SKB 检查"
+	fi
 
 man=$(ls "$T"/*jdcloud_re-ss-01.manifest | head -1)
 echo "manifest: $(wc -l < "$man") 个包"
