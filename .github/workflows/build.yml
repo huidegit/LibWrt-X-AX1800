@@ -1,10 +1,10 @@
-name: Build AX1800 12M
+name: Build AX1800
 
 # 本仓库就是 LibWrt 25.12-nss 源码树（fork），构建时直接编当前 commit。
 # 配置全部在 ax1800/ 下，根目录的 .github 与 ax1800/ 不参与 OpenWrt 构建。
 #
 # 自动发布：编译 + 校验通过后直接发 Release（含自动生成的更新说明）。
-# 上游同步由 sync-upstream.yml 负责，它合并完会调用本 workflow。
+# 上游同步由 sync-upstream.yml 负责，目前暂停定时同步及合并后自动构建。
 
 on:
   workflow_dispatch:
@@ -36,6 +36,8 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 350
+    env:
+      KS: ${{ inputs.kernel_size || '12288' }}
     steps:
       - name: 腾磁盘
         # 不用 easimon/maximize-build-space：它要重做 LVM，实测把根分区缩到装不下
@@ -54,6 +56,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          filter: blob:none  # 保留提交历史，不预取 apk-repo 历代二进制文件
 
       - name: 安装编译依赖
         run: |
@@ -172,8 +175,6 @@ jobs:
             || { echo "::error::daeuniverse honk 包不完整"; exit 1; }
 
       - name: 生成 .config
-        env:
-          KS: ${{ inputs.kernel_size || '12288' }}
         run: |
           set -eu
           cat ax1800/config/device.config >> .config
@@ -181,7 +182,7 @@ jobs:
           cat ax1800/config/packages.config >> .config
           cat ax1800/config/packages-store.config >> .config
           cat ax1800/config/kernel-nss.config >> .config
-          if [ "${KS:-12288}" != "6144" ]; then
+          if [ "$KS" != "6144" ]; then
             cat ax1800/config/kernel-dae.config >> .config
             HONK_PKGS="honk luci-app-honk vmlinux-btf-builtin"
           else
@@ -192,7 +193,7 @@ jobs:
           cat ax1800/config/apk-repo.config >> .config
 
           # 12M：KERNEL_SIZE 默认 6144k，本机分区表是 12M
-          sh ax1800/scripts/set-kernel-size.sh "${KS:-12288}"
+          sh ax1800/scripts/set-kernel-size.sh "$KS"
 
           # 首启配置（WiFi / IPv6 / NAT1 / 时区 / LAN / root 密码）作为 rootfs 覆盖层
           mkdir -p files
@@ -207,13 +208,7 @@ jobs:
             echo "::error::files/etc 仍有文件含 CR，固件内脚本将无法执行"
             exit 1
           fi
-          # apk 自建源：raw 直链，200 直出、不跳转（Releases 会 302 到 objects.githubusercontent.com，apk 不跟）
-          mkdir -p files/etc/apk/repositories.d
-          {
-            echo "https://raw.githubusercontent.com/huidegit/LibWrt-X-AX1800/apk-repo/target/packages.adb"
-            echo "https://raw.githubusercontent.com/huidegit/LibWrt-X-AX1800/apk-repo/kmods/packages.adb"
-          } > files/etc/apk/repositories.d/00-ax1800.list
-          cat files/etc/apk/repositories.d/00-ax1800.list
+          sh ax1800/scripts/prepare-build.sh "$KS"
 
           make defconfig
           echo "===== 生效的关键项 ====="
@@ -311,284 +306,21 @@ jobs:
           # 不让一个用不上的模块拖垮整轮。=y 的包仍然硬失败。
           make -j"$(nproc)" IGNORE_ERRORS=m || make -j1 IGNORE_ERRORS=m || make -j1 V=s IGNORE_ERRORS=m
 
-      - name: 校验产物
-        env:
-          KS: ${{ inputs.kernel_size || '12288' }}
+      - name: 校验镜像与软件源，生成分区对应的发布清单
         run: |
-          set -eu
-          f=$(ls bin/targets/qualcommax/ipq60xx/*jdcloud_re-ss-01-squashfs-factory.bin | head -1)
-          echo "镜像: $f ($(stat -c%s "$f") 字节)"
-          magic=$(od -An -tx1 -N4 "$f" | tr -d ' \n')
-          [ "$magic" = "d00dfeed" ] || { echo "::error::不是 FIT 镜像（$magic）"; exit 1; }
-          fit=$(od -An -tu4 -j4 -N4 --endian=big "$f" | tr -d ' ')
-          lim=$((KS * 1024))
-          echo "内核 FIT: ${fit} 字节 / ${lim} 字节分区"
-          [ "$fit" -le "$lim" ] || { echo "::error::内核超过 ${KS}k，会写穿 rootfs"; exit 1; }
-          sq=$(od -An -tx1 -j"$lim" -N4 "$f" | tr -d ' \n')
-          [ "$sq" = "68737173" ] || { echo "::error::${KS}k 处不是 hsqs（$sq），内核/rootfs 边界异常"; exit 1; }
-          echo "[+] 边界正确"
-
-          man=$(ls bin/targets/qualcommax/ipq60xx/*jdcloud_re-ss-01.manifest | head -1)
-          echo "manifest: $(wc -l < "$man") 个包"
-          if [ "${KS:-12288}" != "6144" ]; then
-            HONK_PKGS="honk luci-app-honk vmlinux-btf-builtin"
-          else
-            HONK_PKGS=""
-          fi
-          for p in luci-theme-argon luci-app-store luci-app-openclash luci-app-usteer \
-                   $HONK_PKGS tailscale luci-ssl \
-                   luci-app-autoreboot luci-app-samba4 luci-app-diskman kmod-nft-fullcone \
-                   kmod-veth kmod-sched-bpf kmod-nft-queue kmod-nfnetlink-queue \
-                   kmod-usb-storage kmod-fs-ntfs3 \
-                   kmod-qca-nss-drv kmod-qca-nss-ecm ipq-wifi-jdcloud_re-ss-01 kmod-ath11k; do
-            grep -q "^$p " "$man" || { echo "::error::固件里没有 $p"; exit 1; }
-          done
-          # SQM 断言（真机 2026-11-08 发现的静默降级）：普通版顶替 NSS 版 =
-          # feed 缺 kmod-qca-nss-drv-qdisc，NSS 硬件 SQM 不可用——红构建逼人工确认
-          if grep -q "^sqm-scripts " "$man" && ! grep -q "^sqm-scripts-nss " "$man"; then
-            echo "::error::固件装了普通 sqm-scripts 但没有 sqm-scripts-nss（feed 缺 kmod-qca-nss-drv-qdisc，NSS 硬件 SQM 不可用）"
-            exit 1
-          fi
-          echo "[+] 关键包都在"
-
-          # 元数据自检（2026-11-12 刷机事故后加）：fwtool trailer CRC。
-          # 构建侧坏镜像在这里拦住；下载侧坏文件靠 ax1800/scripts/verify-firmware.py。
-          ft=staging_dir/host/bin/fwtool
-          if [ -x "$ft" ]; then
-            for img in bin/targets/qualcommax/ipq60xx/*jdcloud_re-ss-01-squashfs-*.bin; do
-              if [ "$(tail -c 16 "$img" | head -c 4)" = "FWx0" ]; then
-                "$ft" -i "$img" >/dev/null 2>&1 \
-                  || { echo "::error::元数据 CRC 校验失败: $img"; exit 1; }
-                echo "[+] metadata CRC OK: $(basename "$img")"
-              else
-                echo "::warning::无 FWx0 trailer，跳过元数据自检: $(basename "$img")"
-              fi
-            done
-          else
-            echo "::warning::找不到 host fwtool，跳过元数据自检"
-          fi
-
-          # 内核配置自检：确认 SKB 回收器真的编进内核
-          kc=$(ls build_dir/target-*/linux-*/linux-*/.config 2>/dev/null | head -1)
-          if [ -n "$kc" ]; then
-            grep -q '^CONFIG_SKB_RECYCLER=y' "$kc" \
-              && echo "[+] 内核 SKB_RECYCLER=y" \
-              || echo "::warning::内核 SKB_RECYCLER 未启用（$kc）——性能优化项，非致命"
-          else
-            echo "::warning::没找到内核 .config，跳过 SKB 检查"
-          fi
-
-          # 内核配置自检：honk 硬性要求（12288 模式）
-          if [ -n "$kc" ] && [ "${KS:-12288}" != "6144" ]; then
-            miss=""
-            for k in DEBUG_INFO_BTF BPF_SYSCALL BPF_JIT CGROUP_BPF NET_NS; do
-              grep -q "^CONFIG_$k=y" "$kc" || miss="$miss $k"
-            done
-            [ -z "$miss" ] || { echo "::error::内核缺 honk 必需项：$miss"; exit 1; }
-            for k in NET_CLS_ACT NET_XGRESS; do
-              grep -q "^CONFIG_$k=y" "$kc" \
-                || echo "::warning::内核 CONFIG_$k 未 =y，honk 的 TC/TCX 挂载可能失败"
-            done
-            echo "[+] 内核满足 honk 要求（BTF / BPF / CGROUP_BPF / NET_NS）"
-          fi
-
-          {
-            echo "### 镜像 sha256"
-            echo '```'
-            sha256sum bin/targets/qualcommax/ipq60xx/*.bin
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: 发布 apk 源到 apk-repo 分支
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -eu
-          T=bin/targets/qualcommax/ipq60xx
-          # 全量 make 的产物全平铺在 $T/packages（rules.mk: PACKAGE_DIR ?= $(BIN_DIR)/packages）；
-          # kmods/<kver>/ 那种分层目录只有官方 buildbot（CONFIG_BUILDBOT）才生成，本地编译没有。
-          [ -d "$T/packages" ] || { echo "::error::$T/packages 不存在；$T 下实际有：$(ls -1 "$T" 2>/dev/null | tr '\n' ' ')"; exit 1; }
-
-          OUT=$(mktemp -d)
-          mkdir -p "$OUT/target" "$OUT/kmods"
-          # 只发官方源给不了的两类：kernel（带本机 config 哈希）和 kmod-*（依赖那个哈希）。
-          # 其余包继续走 distfeeds 里的官方源，免得 apk-repo 分支每次构建涨几百 MB。
-          for f in "$T"/packages/kmod-*.apk; do
-            [ -e "$f" ] || continue
-            cp -f "$f" "$OUT/kmods/"
-          done
-          for f in "$T"/packages/kernel-*.apk; do
-            [ -e "$f" ] || continue
-            cp -f "$f" "$OUT/target/"
-          done
-
-          nk=$(find "$OUT/kmods" -maxdepth 1 -name '*.apk' | wc -l)
-          nt=$(find "$OUT/target" -maxdepth 1 -name '*.apk' | wc -l)
-          echo "kmods: $nk 个，target: $nt 个"
-          [ "$nk" -gt 100 ] || { echo "::error::kmods 只有 $nk 个，明显不对"; exit 1; }
-          [ "$nt" -ge 1 ] || { echo "::error::没找到 kernel 包；kernel* 实际有：$(ls -1 "$T"/packages/kernel* 2>/dev/null | tr '\n' ' ')"; exit 1; }
-
-          APK=$PWD/staging_dir/host/bin/apk
-          [ -x "$APK" ] || { echo "::error::找不到 staging_dir/host/bin/apk"; exit 1; }
-          # 没签名 = 设备一律报 UNTRUSTED signature，源等于白做，直接失败
-          KEY=$PWD/private-key.pem
-          [ -f "$KEY" ] || { echo "::error::private-key.pem 不存在"; exit 1; }
-          cp -f public-key.pem "$OUT/" 2>/dev/null || openssl ec -in "$KEY" -pubout -out "$OUT/public-key.pem"
-          echo "[+] 公钥已随源一起发布（刷旧镜像时可直接下载补装）"
-          # ---- 额外包：镜像里装了、但官方/iStore 源都没有的自编包 ----
-          # 典型：ipq-wifi-jdcloud_re-ss-01、nss-firmware(-ipq60xx)、nss-eip-firmware、
-          # sqm-scripts-nss，以及本地编的 luci-app-openclash / argon 3.x。
-          # 缺了它们 apk 每次事务都记 1 个 error（iStore / OpenClash 会误判成失败）。
-          # 做法：镜像 manifest 里的包名 减去 官方+iStore 索引已有的，剩下的从本地产物里捞，
-          # 塞进 target/ 一起发布 —— 设备端不用新增源地址。
-          OFF=https://downloads.immortalwrt.org/releases/25.12-SNAPSHOT
-          APKG=aarch64_cortex-a53
-          rm -rf /tmp/known-idx; mkdir -p /tmp/known-idx
-          i=0
-          for u in "$OFF/packages/$APKG/base" "$OFF/packages/$APKG/luci" \
-                   "$OFF/packages/$APKG/packages" "$OFF/packages/$APKG/routing" \
-                   "$OFF/packages/$APKG/telephony" \
-                   "$OFF/targets/qualcommax/ipq60xx/packages" \
-                   https://istore.istoreos.com/repo-apk/all/nas_luci \
-                   https://istore.istoreos.com/repo-apk/all/store \
-                   https://istore.istoreos.com/repo-apk/all/meta \
-                   https://istore.istoreos.com/repo-apk/all/compat \
-                   https://istore.istoreos.com/repo-apk/aarch64_generic/nas; do
-            i=$((i+1))
-            curl -fsSL --retry 3 --max-time 90 "$u/packages.adb" -o "/tmp/known-idx/$i.adb" \
-              || echo "::warning::索引没下到：$u"
-          done
-          : > /tmp/known-names
-          for f in /tmp/known-idx/*.adb; do
-            [ -e "$f" ] || continue
-            $APK --allow-untrusted adbdump --format json "$f" 2>/dev/null \
-              | grep -o '"name": *"[^"]*"' | sed 's/.*"\([^"]*\)"$/\1/' >> /tmp/known-names || true
-          done
-          sort -u -o /tmp/known-names /tmp/known-names
-          kn=$(wc -l < /tmp/known-names)
-          echo "官方/iStore 已知包名 $kn 个"
-          # 索引没下全就停：否则会把官方包重复发一遍，跟官方源打架
-          [ "$kn" -gt 5000 ] || { echo "::error::已知包名只有 $kn 个，索引没下全"; exit 1; }
-
-          MAN=$(ls "$T"/*.manifest 2>/dev/null | head -1)
-          [ -f "$MAN" ] || { echo "::error::没找到 manifest"; exit 1; }
-          ne=0
-          for n in $(awk '{print $1}' "$MAN" | sort -u); do
-            case "$n" in kmod-*|kernel*) continue ;; esac
-            if grep -qxF "$n" /tmp/known-names; then continue; fi
-            for f in bin/packages/$APKG/*/"$n"-[0-9]*.apk "$T"/packages/"$n"-[0-9]*.apk; do
-              [ -e "$f" ] || continue
-              cp -f "$f" "$OUT/target/"
-              echo "  + 额外包 $n"
-              ne=$((ne+1))
-              break
-            done
-          done
-          echo "额外包 $ne 个"
-          [ "$ne" -ge 1 ] || echo "::warning::没找到额外包，nss-firmware 那几个应该在里面的"
-
-          for d in target kmods; do
-            ( cd "$OUT/$d"
-              n=$(find . -maxdepth 1 -name '*.apk' | wc -l)
-              [ "$n" -gt 0 ] || { echo "::error::$d 目录没有 .apk"; exit 1; }
-              $APK mkndx --root . --keys-dir . --allow-untrusted --output packages.adb ./*.apk
-              before=$(stat -c%s packages.adb)
-              # apk 3.0.5 的 mkndx 根本没有 --sign（--sign 只是全局 --sign-key 的缩写，只加载密钥、不签名）。
-              # 签名要用 adbsign 把签名块写进 packages.adb 本身——apk v3 的索引没有 .sig 文件。
-              # --allow-untrusted 必带：adbsign 读入时也要过 adb 校验，未签名的索引会被判 UNTRUSTED。
-              $APK --sign-key "$KEY" --keys-dir "$OUT" --allow-untrusted adbsign --reset-signatures packages.adb
-              after=$(stat -c%s packages.adb)
-              # adbsign 出错也返回 0，只能靠体积变化判断
-              [ "$after" -gt "$before" ] || { echo "::error::$d 的索引没签上（$before -> $after 字节）"; exit 1; }
-              echo "[+] $d: $n 个包，$(du -sh . | cut -f1)，索引 $after 字节（签名 $(($after - $before)) 字节）"
-            )
-          done
-
-          $APK --allow-untrusted adbdump --format json "$OUT/target/packages.adb" > /tmp/idx-target.json 2>/dev/null || true
-          $APK --allow-untrusted adbdump --format json "$OUT/kmods/packages.adb"  > /tmp/idx-kmods.json  2>/dev/null || true
-          grep -qE '"name": *"kernel"' /tmp/idx-target.json || echo "::warning::target 索引里没找到 kernel 包名，检查一下格式"
-          grep -q 'kmod-mac80211' /tmp/idx-kmods.json || echo "::warning::kmods 索引里没找到 kmod-mac80211"
-
-          cd "$OUT"
-          git init -q
-          git checkout -q --orphan apk-repo
-          git add -A
-          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -q -m "apk-repo: kmod $(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          git push -f "https://x-access-token:${GH_TOKEN}@github.com/huidegit/LibWrt-X-AX1800.git" apk-repo
-          echo "[+] 已发布到 apk-repo 分支（$(du -sh "$OUT" | cut -f1)）"
-
-      - name: 生成更新说明
-        id: notes
-        run: |
-          set -eu
-          prev=$(cat .upstream-state 2>/dev/null || echo "")
-          up=$(git ls-remote https://github.com/LiBwrt/LibWrt.git refs/heads/25.12-nss | awk '{print $1}')
-          echo "$up" > /tmp/upstream_sha
-          {
-            echo "## 上游更新"
-            if [ -n "$prev" ] && git cat-file -e "$prev" 2>/dev/null; then
-              git log --oneline "$prev"..HEAD -- target package include config toolchain scripts | head -40 \
-                | sed 's/^/- /' || true
-              [ "$(git log --oneline "$prev"..HEAD -- target package include config toolchain scripts | wc -l)" -gt 40 ] \
-                && echo "- ……（只列前 40 条）"
-            else
-              echo "- 首次构建，无对比基线"
-            fi
-            echo
-            echo "## 本次固件"
-            kver=$(grep -oP 'LINUX_KERNEL_HASH-\K[0-9.]+' target/linux/generic/kernel-6.12 2>/dev/null || echo unknown)
-            fit=$(od -An -tu4 -j4 -N4 --endian=big bin/targets/qualcommax/ipq60xx/*squashfs-factory.bin | tr -d ' ')
-            man=$(ls bin/targets/qualcommax/ipq60xx/*.manifest | head -1)
-            echo "- 内核 $kver，内核分区 ${KS:-12288}k，FIT ${fit} 字节，固件包 $(wc -l < "$man") 个"
-            echo "- 基于 commit \`$(git rev-parse --short HEAD)\`"
-            echo
-            echo "## apk 源"
-            echo "- 分支：https://github.com/huidegit/LibWrt-X-AX1800/tree/apk-repo"
-            echo "- 固件内置：https://raw.githubusercontent.com/huidegit/LibWrt-X-AX1800/apk-repo/target/packages.adb"
-            echo "- 固件内置：https://raw.githubusercontent.com/huidegit/LibWrt-X-AX1800/apk-repo/kmods/packages.adb"
-            echo
-            echo "## 刷写"
-            echo "- 12M 表：U-Boot \`/firmware.html\` 刷 \`*factory.bin\`"
-            echo "- 已在本固件上：LuCI 升级或用 \`sysupgrade *sysupgrade.bin\`"
-            echo
-            echo "## ⚠️ 刷前校验（2026-11-12 事故后强制）"
-            echo "- 先比对清单：\`sha256sum -c sha256sums --ignore-missing\`"
-            echo "- 再验元数据：\`python3 verify-firmware.py <镜像.bin>\`，必须输出 \`CRC … 匹配\`"
-            echo "- \`fwtool -i\` 报 \`CRC error\` 的镜像**一律重新下载**；**禁止 \`sysupgrade -F\`**（会先把内核分区头清零，坏内核必砖）"
-          } > /tmp/release-notes.md
-          cat /tmp/release-notes.md
+          python3 -B -m unittest discover -s ax1800/tests
+          sh ax1800/scripts/finish-build.sh
+          echo 0 > .build-exit
+          cat bin/ax1800-release/assets/sha256sums >> "$GITHUB_STEP_SUMMARY"
 
       - name: 上传 artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ax1800-${{ github.run_number }}
-          path: |
-            bin/targets/qualcommax/ipq60xx/*.bin
-            bin/targets/qualcommax/ipq60xx/*.manifest
-            bin/targets/qualcommax/ipq60xx/sha256sums
+          name: ax1800-${{ env.KS }}k-${{ github.run_number }}-${{ github.run_attempt }}
+          path: bin/ax1800-release/assets/
           if-no-files-found: error
 
-      - name: 发布 Release
+      - name: 校验草稿资产、追加 APK 源并发布对应源码的 Release
         env:
           GH_TOKEN: ${{ github.token }}
-          KS: ${{ inputs.kernel_size || '12288' }}
-        run: |
-          set -eu
-          tag="ax1800-$(date +%Y%m%d)-${GITHUB_RUN_NUMBER}"
-          gh release create "$tag" \
-            bin/targets/qualcommax/ipq60xx/*factory.bin \
-            bin/targets/qualcommax/ipq60xx/*sysupgrade.bin \
-            bin/targets/qualcommax/ipq60xx/*.manifest \
-            bin/targets/qualcommax/ipq60xx/sha256sums \
-            ax1800/scripts/verify-firmware.py \
-            --title "$tag" --notes-file /tmp/release-notes.md
-
-      - name: 记录本次构建的上游版本
-        run: |
-          set -eu
-          cp /tmp/upstream_sha .upstream-state
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add .upstream-state
-          git diff --cached --quiet || git commit -m "chore: 记录已构建的上游版本 $(cat .upstream-state | cut -c1-8)"
-          git push || true
+        run: sh ax1800/scripts/publish.sh "$GITHUB_WORKSPACE"

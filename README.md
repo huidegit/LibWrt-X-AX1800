@@ -87,13 +87,15 @@ tailscale up --advertise-routes=192.168.1.0/24 --accept-routes --accept-dns=fals
 > - **6M 与 12M 固件绝对不能互刷**，`sysupgrade` 不检查分区边界，刷错必砖；`honk` 需要内核内置 BTF，必须使用 **12M 模式（`12288`）**。
 > - **禁止使用 `sysupgrade -F` 强刷**，请务必先通过下方校验。
 
-1. **校验文件哈希**：
+先选择文件名中与设备分区表相符的 `6M` 或 `12M`。把镜像、`verify-firmware.py` 和 `sha256sums` 下载到同一目录。
+
+1. **校验文件哈希**（确认镜像本身显示 `OK`）：
    ```sh
    sha256sum -c sha256sums --ignore-missing
    ```
 2. **校验 `fwtool` 元数据 CRC**（防止传输截断或损坏）：
    ```sh
-   python3 ax1800/scripts/verify-firmware.py <镜像.bin>
+   python3 verify-firmware.py *-squashfs-*.bin
    ```
    输出 `CRC … 匹配` 后再刷写：
    - **首次 / U-Boot 刷机**：在 U-Boot `/firmware.html` 刷入 `*factory.bin`
@@ -113,7 +115,7 @@ WSL2（本地主用）  ax1800/scripts/local-build.sh 12288
         │
         ▼
 Windows 侧        ax1800/scripts/publish.sh
-                  └─ 推送 apk-repo 分支 + 更新单条目 Release（tag: ax1800-local）
+                  └─ 核对草稿资产 → 追加本轮 APK 源 → 公开分版本 Release
 ```
 
 - **本地一键构建（WSL2 / Ubuntu 22.04）**：`sh ax1800/scripts/local-build.sh 12288`
@@ -125,10 +127,12 @@ Windows 侧        ax1800/scripts/publish.sh
 
 ## 自建 apk 源（`apk-repo`）
 
-自编 NSS 内核的 `kmod-*` 与本机内核哈希绑定，且 `honk`、`luci-app-honk`、NSS 固件等私有包在官方源中不存在。构建脚本会自动将这些包汇总并用 `apk mkndx` + `apk adbsign` 签名，以单提交孤儿分支形式发布到 `apk-repo`，固件内置 `/etc/apk/repositories.d/00-ax1800.list`：
+自编 NSS 内核的 `kmod-*` 与本机内核哈希绑定，且 `honk`、`luci-app-honk`、NSS 固件等私有包在官方源中不存在。构建脚本会自动将这些包汇总并用 `apk mkndx` + `apk adbsign` 签名，按每次构建的唯一标签追加到 `apk-repo/builds/<tag>/`，固件内置 `/etc/apk/repositories.d/00-ax1800.list`：
 
-- `https://raw.githubusercontent.com/huidegit/LibWrt-X-AX1800/apk-repo/target/packages.adb`
-- `https://raw.githubusercontent.com/huidegit/LibWrt-X-AX1800/apk-repo/kmods/packages.adb`
+- `https://raw.githubusercontent.com/huidegit/LibWrt-X-AX1800/apk-repo/builds/<tag>/target/packages.adb`
+- `https://raw.githubusercontent.com/huidegit/LibWrt-X-AX1800/apk-repo/builds/<tag>/kmods/packages.adb`
+
+旧固件仍用原有 `target/`、`kmods/`。发布新版本时保留这些目录和历次构建，避免旧设备丢失匹配内核 ABI 的包。
 
 > 签名私钥 `private-key.pem`（本地放源码树根，已 `.gitignore`；CI 放 Secret `APK_SIGNING_KEY`）需跨构建复用，更换私钥后旧固件需重刷才能信任新源。
 
@@ -141,7 +145,7 @@ Windows 侧        ax1800/scripts/publish.sh
 ├── .github/workflows/
 │   ├── build.yml                    # GitHub Actions 构建、校验与发布流程
 │   └── sync-upstream.yml            # 上游同步流程（默认暂停，见文件注释）
-├── .upstream-state                  # 已同步/已构建的上游 LibWrt SHA 基线
+├── .upstream-state                  # 上次成功发布的上游 LibWrt SHA 基线
 ├── README.md                        # 本文件
 └── ax1800/
     ├── README.md                    # 详细构建、首启、honk 与 Tailscale 手册
@@ -153,7 +157,13 @@ Windows 侧        ax1800/scripts/publish.sh
     │   └── honk-prebuilt.Makefile   # 官方静态预编译 honk-core（SHA256 校验）打包规则
     └── scripts/
         ├── local-build.sh           # WSL2 本地一键构建与全套自检
-        ├── publish.sh               # Windows 侧推送 apk-repo 与单条目 Release
+        ├── prepare-build.sh         # 锁定源码、上游基线、布局和本轮源地址
+        ├── check-images.py          # 校验两种镜像的内核、rootfs 和源地址
+        ├── finish-build.sh          # 核对软件包与签名，生成发布快照
+        ├── package-release.py       # 校验 ABI，生成资产、清单和说明
+        ├── release.py               # 快照结构和完整性校验
+        ├── publish.py               # 验证草稿、追加 APK 源并记录发布基线
+        ├── publish.sh               # Git Bash / CI 发布分版本软件源与 Release
         ├── set-kernel-size.sh       # 12M/6M 内核分区尺寸改写
         └── verify-firmware.py       # 刷前 fwtool 元数据 CRC 与 SHA256 校验脚本
 ```

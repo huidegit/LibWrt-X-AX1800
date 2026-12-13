@@ -1,11 +1,7 @@
 name: Sync upstream
 
-# 每天 03:00（北京时间）检查上游 LiBwrt/LibWrt 25.12-nss：
-#   - 上游 HEAD 与 .upstream-state 里记录的「已构建版本」相同 → 什么都不做
-#   - 不同 → 把上游 merge 进来（不是 repo sync，避免冲掉 ax1800/ 下的提交）→ 触发构建
-#
-# 构建成功时 build.yml 会写回 .upstream-state；构建失败则不写，于是第二天还会重试，
-# 不会因为一次失败就把上游版本漏掉。
+# Git 提交历史判断是否已合并，.upstream-state 只记录已成功发布的上游。
+# 已合并但未发布时保留构建提示；定时同步和自动触发构建仍暂停。
 
 on:
   # 自动同步暂停：Actions 账单锁着，合并了也构建不了，别让它每天空跑报错。
@@ -16,7 +12,6 @@ on:
 
 permissions:
   contents: write
-  actions: write
 
 concurrency:
   group: sync-upstream
@@ -30,44 +25,35 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          filter: blob:none
 
       - name: 比对上游
         id: up
         run: |
           set -eu
-          up=$(git ls-remote https://github.com/LiBwrt/LibWrt.git refs/heads/25.12-nss | awk '{print $1}')
-          [ -n "$up" ] || { echo "::error::取不到上游 HEAD"; exit 1; }
-          state=$(cat .upstream-state 2>/dev/null || echo "")
+          git fetch --filter=blob:none --no-tags https://github.com/LiBwrt/LibWrt.git refs/heads/25.12-nss
+          up=$(git rev-parse FETCH_HEAD)
           echo "sha=$up" >> "$GITHUB_OUTPUT"
-          if [ "$up" = "$state" ]; then
+          if git merge-base --is-ancestor "$up" HEAD && [ "$up" = "$(cat .upstream-state)" ]; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
-            echo "上游未变（${up:0:8}），跳过"
+            echo "已合并并发布 ${up:0:12}"
           else
             echo "changed=true" >> "$GITHUB_OUTPUT"
-            echo "上游 ${up:0:8} ≠ 已构建 ${state:0:8}，需要合并"
-            # 双保险（natserver 同款）：.upstream-state 若曾丢失，检查 Release 里
-            # 是否已包含该上游短 SHA，避免对同一上游版本重复构建
-            short=$(echo "$up" | cut -c1-12)
-            if gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
-                 --jq '[.[] | .name + " " + (.body // "")] | join(" ")' 2>/dev/null | grep -q "$short"; then
-              echo "changed=false" >> "$GITHUB_OUTPUT"
-              echo "上游 $short 已有对应 Release（.upstream-state 记录丢失），跳过重复构建"
-            fi
+            echo "上游 ${up:0:12} 尚未合并或尚未发布"
           fi
 
       - name: 合并上游
         if: steps.up.outputs.changed == 'true'
+        env:
+          UP: ${{ steps.up.outputs.sha }}
         run: |
           set -eu
-          git remote add upstream https://github.com/LiBwrt/LibWrt.git 2>/dev/null || true
-          # 只取提交与树，不拉 blob：LibWrt 全量快照有几百 MB，每天拉一次不划算
-          git fetch --filter=blob:none --no-tags upstream 25.12-nss
-          if git merge-base --is-ancestor FETCH_HEAD HEAD; then
-            echo "本地已包含上游提交（上次合并过但没构建成功），直接重新构建"
+          if git merge-base --is-ancestor "$UP" HEAD; then
+            echo "该提交已合并，尚未成功发布。请手动运行 Build AX1800。"
           else
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            if ! git merge --no-edit FETCH_HEAD; then
+            if ! git merge --no-edit "$UP"; then
               # 唯一预期内的冲突是根 README（我们改写过它）；保留本地版本。
               # 其它文件冲突说明上游动了我们也在改的东西，交给人工处理。
               conflicts=$(git diff --name-only --diff-filter=U)
@@ -82,15 +68,7 @@ jobs:
               fi
             fi
             git push origin HEAD:25.12-nss
-            echo "已合并并推送"
+            echo "已合并并推送。请手动运行 Build AX1800。"
           fi
 
-      - name: 触发构建
-        # Actions 账单恢复前手动触发；恢复后改回 if: steps.up.outputs.changed == 'true'
-        if: false
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh workflow run build.yml --ref 25.12-nss -f kernel_size=12288
-          sleep 5
-          gh run list --workflow build.yml --limit 1 --json databaseId,status -q '.[] | "已派发 \(.databaseId) \(.status)"'
+      # 同步后仍由维护者手动构建：gh workflow run build.yml --ref 25.12-nss -f kernel_size=12288
