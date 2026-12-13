@@ -27,6 +27,9 @@ PKG_BUILD_DIR:=$(BUILD_DIR)/$(PKG_NAME)-$(PKG_VERSION)
 
 include $(INCLUDE_DIR)/package.mk
 
+# 预编译静态 musl 二进制已内嵌 eBPF 目标段，跳过 RSTRIP/sstrip 避免损坏段表
+RSTRIP:=:
+
 define Package/honk
   SECTION:=net
   CATEGORY:=Network
@@ -48,9 +51,8 @@ endef
 define Build/Prepare
 	mkdir -p $(PKG_BUILD_DIR)
 	$(TAR) -xzf $(DL_DIR)/$(PKG_SOURCE) -C $(PKG_BUILD_DIR)
-	bin="$$(find $(PKG_BUILD_DIR) -maxdepth 2 -type f -name honk-core | head -n 1)"; \
-		[ -n "$$bin" ] || { echo "honk: honk-core binary not found in $(PKG_SOURCE)" >&2; exit 1; }; \
-		[ "$$bin" = "$(PKG_BUILD_DIR)/honk-core" ] || mv "$$bin" "$(PKG_BUILD_DIR)/honk-core"
+	[ -f $(PKG_BUILD_DIR)/honk-core ] || cp -f $(PKG_BUILD_DIR)/*/honk-core $(PKG_BUILD_DIR)/honk-core
+	chmod 0755 $(PKG_BUILD_DIR)/honk-core
 endef
 
 define Build/Configure
