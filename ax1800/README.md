@@ -1,55 +1,39 @@
-# LibWrt X AX1800
+# LibWrt X AX1800 工程与运维手册
 
-京东云亚瑟 AX1800 Pro（IPQ6000 / `ipq6018-jdcloud_re-ss-01`）的自编固件。
-底座是 [LiBwrt/LibWrt](https://github.com/LiBwrt/LibWrt) `25.12-nss`（apk 包管理），本仓库是它的 fork，
-所有定制都放在 `ax1800/` 下，不动上游源码。
+> 本文档为 **京东云亚瑟 AX1800 Pro**（IPQ6000 / `ipq6018-jdcloud_re-ss-01`）定制构建的完整工程说明，涵盖文件索引、构建发布、首启配置、`honk`、`Tailscale`、NSS 调优、刷前校验与排错记录。
 
 ---
 
-## 文件
+## 1. 文件索引
 
-| 路径 | 内容 |
+| 路径 | 用途 |
 |---|---|
-| `ax1800/device-partitions.md` | **设备与分区事实底稿**：eMMC 28 项分区、设备号换算、6M/12M 边界、GPT 修复、`p27` 数据盘、刷机顺序、备份 MD5 与恢复 |
-| `ax1800/plugin-catalog.md` | 可编译插件清单：用途、依赖、注意事项 |
-| `ax1800/config/device.config` | 机型、版本串、中文默认设置、主题 |
-| `ax1800/config/packages.config` | 选中的软件包（honk / OpenClash / Tailscale / 网络 / 存储 / 工具 / 中文） |
-| `ax1800/config/packages-store.config` | iStore（`luci-app-store`）及其依赖 |
-| `ax1800/config/kernel-dae.config` | **honk / dae 内核能力**（BTF / XDP / kprobe / ftrace / bpf）+ **1GB 内存画像与 NSS 性能优化** |
-| `ax1800/config/repos.config` | 运行时 apk 源与 feed 开关 |
-| `ax1800/config/apk-repo.config` | 自建 apk 源的构建开关（`SIGNED_PACKAGES`） |
-| `ax1800/config/feeds.lock.json` | feed 钉子：全部 feed 锁到已同步的已知良好提交（删掉本文件即恢复浮动更新） |
-| `ax1800/patches/honk-prebuilt.Makefile` | 官方预编译 `honk-core`（`aarch64-unknown-linux-musl-full`，含 SHA256 校验）OpenWrt 打包规则 |
-| `ax1800/files/etc/uci-defaults/99-ax1800` | 首启配置：IPv6、NAT1、Tailscale 接口与防火墙、双频合一 WiFi、时区、主题 |
-| `ax1800/files/etc/uci-defaults/zz-ax1800` | 在 `default-settings-chn` 之后重放 IPv6 / 中文语言 / usteer 菜单汉化 |
-| `ax1800/scripts/set-kernel-size.sh` | 内核分区 6144k → 12288k（12M 表必须） |
-| `ax1800/scripts/local-build.sh` | **本地一键构建**（WSL2）：feeds → config → 编译 → 校验 → apk 源打包 |
-| `ax1800/scripts/publish.sh` | **发布脚本**（Windows 侧）：推 apk-repo + 单条目 Release |
-| `.github/workflows/build.yml` | GitHub Actions 构建流程（账单恢复后可用） |
+| `ax1800/device-partitions.md` | **设备与分区事实底稿**：eMMC 28 项分区、设备号换算、6M/12M 边界、GPT 修复、`p27` 数据盘与恢复 |
+| `ax1800/plugin-catalog.md` | 可编译插件选型表（已内置 / 可选 / 互斥与内存代价） |
+| `ax1800/config/device.config` | 机型、版本串、中文默认设置、`argon` 主题、`kmod-tcp-bbr` |
+| `ax1800/config/packages.config` | 选中的软件包（`honk` / `OpenClash` / `Tailscale` / NSS 子模块 / 存储 / 工具 / 中文） |
+| `ax1800/config/packages-store.config` | 官方 `linkease/istore` 及其依赖（含 `xz-utils`） |
+| `ax1800/config/kernel-dae.config` | `honk`/`dae` 内核能力（BTF / XDP / kprobe / ftrace / bpf）+ 1GB 内存画像 + `SKB_RECYCLER` + NSS 调优 |
+| `ax1800/config/repos.config` | 运行时 `apk` 源与 feed 开关 |
+| `ax1800/config/apk-repo.config` | 自建 `apk` 源签名开关（`CONFIG_SIGNED_PACKAGES=y`） |
+| `ax1800/config/feeds.lock.json` | 全部 feed 锁定 SHA（删除该文件即恢复浮动更新） |
+| `ax1800/patches/honk-prebuilt.Makefile` | 官方预编译 `honk-core`（`aarch64-unknown-linux-musl-full`，含 SHA256 校验）打包规则 |
+| `ax1800/files/etc/uci-defaults/99-ax1800` | 首启配置：时区、源钉扎、root 密码、LAN/WAN/IPv6、NAT1、`Tailscale` 接口与防火墙、Wi-Fi、主题 |
+| `ax1800/files/etc/uci-defaults/zz-ax1800` | 排在 `99-default-settings-chinese` 之后重放 IPv6 / 中文语言 / `usteer` 菜单汉化 |
+| `ax1800/files/etc/rc.local` | 开机包源自愈（防 `mirrors.vsean.net` 回归） |
+| `ax1800/files/etc/apk/repositories.d/distfeeds.list` | 静态 `distfeeds` 覆盖，剔除上游死链 |
+| `ax1800/scripts/local-build.sh` | **WSL2 本地一键构建**：feeds 清理与锁定 → 配置 → 编译 → 多重校验 → 差分签名 `apk-repo` |
+| `ax1800/scripts/publish.sh` | **Windows 侧发布**：推送 `apk-repo` 分支 + 单条目 Release（`ax1800-local`） |
+| `ax1800/scripts/set-kernel-size.sh` | 精确改写 `jdcloud_re-ss-01` 的 `KERNEL_SIZE`（6144k / 12288k） |
+| `ax1800/scripts/verify-firmware.py` | **刷前完整性校验**：校验 `fwtool` 元数据 trailer CRC-32 与可选 SHA256 |
 
 ---
 
-## 这台机器
+## 2. 构建与发布流程
 
-| 项 | 值 |
-|---|---|
-| 机型 | 京东云亚瑟 AX1800 Pro，`ipq6018-jdcloud_re-ss-01` |
-| SoC | IPQ6000（qualcommax / ipq60xx），ath11k + NSS 硬件加速 |
-| 运存 | **1 GiB（硬改）**，`free` 显示 ~878 MiB 正常（Q6 保留区 85 MiB） |
-| eMMC | 30,212,096 扇区 = 14.41 GiB，扇区 512 B |
-| 分区表 | GPT，**12M 布局**：`0:HLOS` 12 MiB、rootfs 2 GiB、`p27` 数据盘 11.42 GiB |
-| U-Boot | chenxin527 版；网页只有 `/firmware.html`、`/ptable.html`、`/backup.html` 等 |
+### 2.1 本地构建（WSL2 / Ubuntu 22.04，推荐主用）
 
-分区与刷机细节见 [ax1800/device-partitions.md](device-partitions.md)。
-
----
-
-## 构建
-
-### 本地构建（WSL2，当前主用）
-
-前置：WSL2 + Ubuntu 22.04，编译依赖装齐（清单见 `build.yml` 的 apt 步骤），源码放 **ext4**（不要放 `/mnt/c`）。
-建议 16 核 / 20G 内存 / 60G 磁盘。apk 签名私钥放树根 `private-key.pem`（gitignored，绝不入库）。
+- **环境要求**：源码放在 WSL `ext4` 分区（切勿放 `/mnt/c`）；建议 16 核 / 20G 内存 / 60G 磁盘；编译依赖见 `.github/workflows/build.yml` 的 `apt` 列表；签名私钥 `private-key.pem` 放源码树根（已 `.gitignore`）。
 
 ```sh
 git clone --depth 1 -b 25.12-nss https://github.com/huidegit/LibWrt-X-AX1800.git ~/LibWrt
@@ -57,105 +41,103 @@ cd ~/LibWrt
 sh ax1800/scripts/local-build.sh 12288        # 12M 表（honk 必须）；原厂 6M 表传 6144
 ```
 
-脚本一条龙：feeds（**全 feed 按 `feeds.lock.json` 钉到已知良好提交**）→ 拉取 `daeuniverse/openwrt-packages` 并套用 `honk-prebuilt.Makefile` → 合并配置片段 → `set-kernel-size.sh` → CRLF 守卫 → 密码注入（默认 `root`）→ `make download` → `make IGNORE_ERRORS=m` → FIT/manifest 校验 → **镜像内容自检**（解包 sysupgrade 验证 `honk-core`、`tailscaled`、首启脚本与源地址）→ **差分打包自建 apk 源**到 `bin/apk-repo-out/`。
+**脚本内置防坑机制**：
+1. **二次构建防撞**：更新 feeds 前先 `git checkout -f -- .` 清理上次 `sed` 残留，detached HEAD 降级为警告后按 `feeds.lock.json` 精确检出。
+2. **Rust 本地编 LLVM 限并发**：自动关闭 `download-ci-llvm`（防上游过期 404）并设 `x.py -j 4`（防并行链接打爆 20G 内存导致 WSL2 崩溃）。
+3. **网络抖动重试**：拉取 `argon` 与 `daeuniverse/openwrt-packages` 均内置 3 次重试。
+4. **四重产物校验**：FIT/SquashFS 边界校验 → `fwtool -i` 元数据 CRC 校验 → 内核 `CONFIG_SKB_RECYCLER=y` 校验 → `unsquashfs` 解包验证 `honk-core`、`tailscaled`、首启脚本与 `00-ax1800.list`。
 
-编完后在 Windows 侧一条命令发布（**单条目 Release 模式**：tag 固定 `ax1800-local`，每次构建更新同一条目，资产 `--clobber` 覆盖）：
+### 2.2 发布（Windows Git Bash）
 
 ```sh
 sh ax1800/scripts/publish.sh
 ```
 
-### GitHub Actions（备用）
+固定更新单条目 Release（tag `ax1800-local`，资产 `--clobber` 覆盖）并强制推送单提交孤儿分支 `apk-repo`。
 
-恢复后 Actions → **Build AX1800 12M** → Run workflow（`kernel_size` 默认 `12288`）。`sync-upstream.yml` 的每日自动同步与构建派发默认暂停，恢复方法见该文件注释。
+### 2.3 GitHub Actions（备用）
 
----
-
-## 首启做了什么
-
-`ax1800/files/etc/uci-defaults/99-ax1800` 在第一次开机时执行一次：
-
-| 项 | 设置 |
-|---|---|
-| **root 密码** | **`root`（默认）——刷完第一件事改掉**：`passwd root` |
-| 主机名 / 时区 | `OpenWrt` / `Asia/Shanghai`，NTP 走阿里云 + cn.pool |
-| IPv6 | LAN `ip6assign=60` + RA/DHCPv6 server（`ra_flags` 按 list 逐条 `add_list`）；`wan6=dhcpv6` |
-| WAN | **默认 DHCP**（以后拨号见下） |
-| 全锥 NAT | `firewall.@defaults[0].fullcone=1`（NAT1），`fullcone6=0` |
-| **Tailscale** | 自动建 `network.tailscale`（`proto=none`, `device=tailscale0`）与 `firewall.tailscale` 区域，放行 `tailscale <-> lan`、`tailscale -> wan`，并 `enable` 开机自启 |
-| WiFi | 双频合一，SSID `CLI`，加密 `sae-mixed`（WPA2-PSK + WPA3-SAE 混合），密码 `12345678` |
-| 无线参数 | 2.4G `HE20`、5G `HE80`（非 DFS 信道 149/153/157/161）、`channel=auto`、`country=CN`、11k/11v 开、11r 关、PMF 可选 |
-| 自检 | 首启自检 radio 数量 ≥ 2 + 值里无引号，不过就不写标记、下次开机重试 |
-| 卸载 | `flow_offloading` 保持关闭（代理要接管流量；硬件加速由 NSS 负责） |
-| 主题 | argon 3.x（`/luci-static/argon`） |
-
-### 以后改拨号
-
-```sh
-uci set network.wan.proto='pppoe'
-uci set network.wan.username='宽带账号'
-uci set network.wan.password='宽带密码'
-uci set network.wan.ipv6='1'
-uci commit network && /etc/init.d/network restart
-```
+Actions → **Build AX1800 12M** → Run workflow（默认 `kernel_size=12288`）。Release 会自动附带 `verify-firmware.py` 与刷前校验说明。
 
 ---
 
-## honk（eBPF 透明代理）
+## 3. 首启配置与日常使用
 
-- **打包方式**：从官方 [daeuniverse/openwrt-packages](https://github.com/daeuniverse/openwrt-packages) 拉取 `honk`、`luci-app-honk`、`luci-lib-daeuniverse`、`vmlinux-btf-builtin`，并用 `ax1800/patches/honk-prebuilt.Makefile` 替换源码编译步骤，直接打入官方 Release 校验过的静态 `honk-core-v0.1.0-beta.7-aarch64-unknown-linux-musl-full.tar.gz`（免装 Rust nightly 与 `bpf-linker`）。
-- **内核支撑**：`kernel-dae.config` 已开启 `DEBUG_INFO_BTF`、`XDP_SOCKETS`、`KPROBES`、`BPF_EVENTS`、`FUNCTION_TRACER`、`DYNAMIC_FTRACE`，`packages.config` 已显式 `=y` 选中 `kmod-veth`、`kmod-sched-core`、`kmod-sched-bpf`、`kmod-nft-queue`、`kmod-nfnetlink-queue`、`v2ray-geoip`、`v2ray-geosite`。
-- **使用方式**：`honk` 默认开机不自启。刷完机在 LuCI 的 **honk** 页面配置 `/etc/honk/config.dae`（可开启内嵌 doona 面板或 Clash API）后再启用服务。注意不要与 `OpenClash` 同时接管流量。
+### 3.1 首启脚本执行顺序
 
----
+1. `99-ax1800`：设置主机名/时区、钉扎 `apk_mirror`、设置 `root` 密码、配置 LAN/WAN/IPv6、开启全锥 NAT1、自动创建 `network.tailscale` 与 `firewall.tailscale`（放行 `tailscale <-> lan`、`tailscale -> wan`）、配置双频合一 Wi-Fi（`CLI` / `12345678` / `sae-mixed` / 非 DFS 5G 信道）、启用 `usteer` 与 `tailscale` 自启，并执行双 radio 与引号自检。
+2. `99-default-settings-chinese`（上游包）：此时 `apk_mirror` 已被钉扎，但会重置部分 `dhcp.lan` 与 `luci.main.lang`。
+3. `zz-ax1800`：在最后重放 IPv6（RA + Stateful DHCPv6）、`zh-cn` 语言与 `usteer` 菜单汉化，并清理 LuCI 缓存。
 
-## Tailscale（替代 WireGuard）
+### 3.2 honk（eBPF 透明代理）
 
-- 仅内置 ImmortalWrt 官方 `tailscale`（CLI + procd 服务，无第三方 LuCI 依赖），首启脚本已自动完成 `tailscale0` 接口与防火墙放行。
-- 刷机后在 SSH 或自带的 `ttyd` 网页终端执行一次授权即可：
+- **集成方式**：拉取官方 [daeuniverse/openwrt-packages](https://github.com/daeuniverse/openwrt-packages) 的 `honk`、`luci-app-honk`、`luci-lib-daeuniverse`、`vmlinux-btf-builtin`，并用 `ax1800/patches/honk-prebuilt.Makefile` 打包官方静态 `honk-core-v0.1.0-beta.7-aarch64-unknown-linux-musl-full.tar.gz`（免装 Rust nightly 与 `bpf-linker`）。
+- **内核与模块依赖**：`kernel-dae.config` 已启用 `DEBUG_INFO_BTF`、`XDP_SOCKETS`、`KPROBES`、`BPF_EVENTS`、`FUNCTION_TRACER`、`DYNAMIC_FTRACE`；`packages.config` 已显式 `=y` 锁定 `kmod-veth`、`kmod-sched-core`、`kmod-sched-bpf`、`kmod-nft-queue`、`kmod-nfnetlink-queue`、`v2ray-geoip`、`v2ray-geosite`。
+- **启用方法**：默认开机不自启。刷机后在 LuCI **honk** 页面编辑 `/etc/honk/config.dae`（可开启内嵌 doona 面板或 Clash API）再勾选启用。切勿与 `OpenClash` 同时启用。
+
+### 3.3 Tailscale（替代 WireGuard）
+
+- 仅内置 ImmortalWrt 官方 `tailscale`（零第三方 LuCI 依赖），`99-ax1800` 已自动配好 `tailscale0` 接口与防火墙。
+- 刷机后在 SSH 或 `ttyd` 网页终端执行一次授权：
   ```sh
   /etc/init.d/tailscale start
   tailscale up --advertise-routes=192.168.1.0/24 --accept-routes --accept-dns=false
   ```
-- 后续设备管理、子网路由审批、Exit Node 开关全在 [Tailscale 官方后台](https://login.tailscale.com/admin/machines)完成。具备公网 IPv6 时会自动点对点直连，纯 IPv4 外部环境自动打洞/DERP 兜底。
+- 后续子网路由审批、Exit Node、ACL 与状态查看全部在 [Tailscale 官方后台](https://login.tailscale.com/admin/machines)完成。
 
 ---
 
-## 1GB 内存与 NSS 性能优化（kernel-dae.config）
+## 4. 1GB 内存与 NSS 性能优化
 
-本设备是 1 GiB 硬改机，配置里叠了一组 ZqinKing 亚瑟档案同款的优化：
-
-| 配置 | 作用 |
+| 配置项 | 作用与说明 |
 |---|---|
-| `IPQ_MEM_PROFILE_256` | SoC 内存画像 256M 档：内核缓冲更保守，可用内存更多 |
-| `ATH11K_MEM_PROFILE_512M` | ath11k WiFi 驱动小内存方案 |
-| `NSS_MEM_PROFILE_HIGH` | NSS NAT 表项高配（1GB 内存撑得住） |
-| `NSS_FIRMWARE_VERSION_11_4` | 钉 NSS 固件 11.4（与 `laipeng668/nss-packages` 匹配） |
-| `KERNEL_SKB_RECYCLER(+MULTI_CPU)` | SKB 回收器：QSDK 的 NAT 多核性能利器 |
-| `NSS_DRV_WIFI_MESH_ENABLE` + `ATH11K_NSS_MESH_SUPPORT` + `MAC80211_MESH` | NSS Mesh 卸载 |
-| `kmod-qca-mcs` | NSS 组播卸载 |
+| `CONFIG_IPQ_MEM_PROFILE_256=y` | SoC 内存画像 256M 档，内核缓冲更保守，留出更多可用内存 |
+| `CONFIG_ATH11K_MEM_PROFILE_512M=y` | `ath11k` 无线驱动小内存方案 |
+| `CONFIG_NSS_MEM_PROFILE_HIGH=y` | NSS NAT 表项高配（1GB 硬改机适用） |
+| `CONFIG_NSS_FIRMWARE_VERSION_11_4=y` | 锁定 NSS 固件 11.4（与 `laipeng668/nss-packages` 匹配） |
+| `CONFIG_KERNEL_SKB_RECYCLER=y` + `_MULTI_CPU=y` | QSDK 多核 SKB 回收器（显式开启，避免 256 画像默认覆盖为 `n`） |
+| `CONFIG_NSS_DRV_WIFI_MESH_ENABLE=y` + `ATH11K_NSS_MESH_SUPPORT=y` | NSS Wi-Fi Mesh 硬件卸载 |
+| `CONFIG_PACKAGE_kmod-qca-mcs=y` | NSS 组播卸载 |
 
 ---
 
-## 软件源与自建 apk-repo
+## 5. 刷前校验与 `apk-repo` 说明
 
-固件是 **apk**（`CONFIG_USE_APK=y`）。内置 `openwrt-25.12.pem`、`immortalwrt-25.12.pem` 与自建源公钥 `public-key.pem`。
+### 5.1 刷前校验（防坏镜像变砖）
 
-| 源 | 内容 |
+```sh
+sha256sum -c sha256sums --ignore-missing
+python3 ax1800/scripts/verify-firmware.py libwrt-qualcommax-ipq60xx-jdcloud_re-ss-01-squashfs-sysupgrade.bin
+```
+
+`verify-firmware.py` 使用纯 Python 标准库校验 `FWx0` trailer 的 CRC-32 与 JSON 元数据，Windows/Linux 均可直接运行。校验不通过的镜像必须重新下载，严禁 `sysupgrade -F`。
+
+### 5.2 运行时软件源
+
+| 文件 | 源内容 |
 |---|---|
-| `00-ax1800.list` | **自建 apk-repo**（写死 `huidegit/LibWrt-X-AX1800`，kmods 全量 + 差分私有包，含 `honk` / `luci-app-honk` / NSS 固件） |
-| `distfeeds.list` | immortalwrt 25.12-SNAPSHOT 的 base/luci/packages/routing/telephony |
-| `compat.list` | iStore 官方 compat 源 |
-
-- `CONFIG_ALL_KMODS=y` → 全量 kmod 以 `=m` 编出并发布至 `apk-repo`，供按需安装
-- **在线只装用户空间包**；`kmod-*` 一律从自建源装（内核哈希对得上）
+| `/etc/apk/repositories.d/00-ax1800.list` | 自建 `apk-repo`（全部自编 `kmod-*`、`kernel-*` 以及 `honk` / `luci-app-honk` / NSS 固件等私有包） |
+| `/etc/apk/repositories.d/distfeeds.list` | ImmortalWrt `25.12-SNAPSHOT` 的 `base` / `luci` / `packages` / `routing` / `telephony` |
+| `/etc/apk/repositories.d/compat.list` | iStore 官方 `compat` 源 |
 
 ---
 
-## 已知坑
+## 6. 已知坑与排错备忘
 
-- **root 默认密码 `root`**，WiFi 默认密码 `12345678`，刷完立即修改
-- **6M / 12M 固件不能互刷**，`sysupgrade` 不检查分区边界；`honk` 依赖内核 BTF，必须用 12M 构建
-- **别装 `owut` / `luci-app-attendedsysupgrade`**：会丢失全部 NSS 与自定义内核模块
-- **sqm-scripts-nss 生态缺口**：如构建触发 SQM 断言，按脚本提示处理；修复前勿在 LuCI 启用软件 SQM（会把流量拉出 NSS 快路径）
-- **default-settings-chn 会覆盖首启配置**：已通过字典序最后的 `zz-ax1800` 重放 IPv6 / 中文语言 / usteer 菜单汉化
+- **默认密码**：`root`/`root` 与 Wi-Fi `12345678`，刷完立即修改。
+- **分区边界**：6M 与 12M 固件不可互刷；`honk` 需要内置 BTF，必须 12M 构建。
+- **`apk` 使用禁忌**：禁止整机 `apk upgrade`、`--prune`、`--available`；禁止安装 `owut` / `luci-app-attendedsysupgrade`。
+- **SQM 生态缺口**：若构建触发 `sqm-scripts-nss` 断言，请勿在 LuCI 启用软件 SQM（会脱离 NSS 快路径）。
+- **WSL2 环境**：脚本已自动设置 `FORCE_UNSAFE_CONFIGURE=1` 并清洗 Windows `PATH`（防 rust `find -execdir` 拒执）；WSL 的 `/tmp` 关机即清空，持久构建目录请放 `/root`。
+
+---
+
+## 7. 借鉴来源
+
+| 项目 | 借鉴内容 |
+|---|---|
+| [natserver/istoreos](https://github.com/natserver/istoreos) / [NatserverWrt](https://github.com/natserver/NatserverWrt) | `unsquashfs` 镜像内容自检、CRLF 守卫、上游版本去重 |
+| [EmptyGhost/LibWrt-JDC-RE-SS-01-CI](https://github.com/EmptyGhost/LibWrt-JDC-RE-SS-01-CI) | 单条目 Release 模式、`HiGarfield/cachewrtbuild` 缓存 |
+| [cookorz1/ax1800pro-cookwrt](https://github.com/cookorz1/ax1800pro-cookwrt) | `feeds.lock.json` 可复现构建思路 |
+| [ZqinKing/wrt_release](https://github.com/ZqinKing/wrt_release) | 1GB 内存画像三件套、SKB 回收器、NSS Mesh/组播卸载 |
+| [daeuniverse/openwrt-packages](https://github.com/daeuniverse/openwrt-packages) | `honk` / `luci-app-honk` / `vmlinux-btf-builtin` 官方 OpenWrt 包装 |
