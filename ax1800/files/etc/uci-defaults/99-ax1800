@@ -34,12 +34,17 @@ uci set system.@imm_init[0].apk_mirror='https://downloads.immortalwrt.org' 2>/de
 uci commit system
 
 # ---------- 2. root 密码 ----------
-# 构建时注入；没配 Secret(ROOT_PASSWORD) 时默认 root。
-ROOT_PW='__ROOT_PASSWORD__'
-if [ -n "$ROOT_PW" ]; then
-	printf '%s\n%s\n' "$ROOT_PW" "$ROOT_PW" | passwd root >/dev/null 2>&1 \
-		&& log "root 密码已设置"
-fi
+# 构建时注入的是 SHA-512 crypt 哈希（openssl passwd -6），不是明文——
+# 本文件会永久留在只读 /rom 里，明文密码写进来等于公开。没配 Secret(ROOT_PASSWORD) 时默认 root。
+ROOT_HASH='__ROOT_HASH__'
+case "$ROOT_HASH" in
+	'$'*)
+		if grep -q '^root:' /etc/shadow; then
+			sed -i "s|^root:[^:]*:|root:${ROOT_HASH}:|" /etc/shadow && log "root 密码已设置"
+		fi
+		;;
+	*) log "未注入 root 密码哈希，保持系统默认" ;;
+esac
 
 # ---------- 3. 网络：LAN 固定 192.168.1.1，WAN 默认 DHCP ----------
 uci set network.lan.ipaddr='192.168.1.1' 2>/dev/null
@@ -153,6 +158,11 @@ uci commit wireless
 uci set luci.main.mediaurlbase='/luci-static/argon' 2>/dev/null
 uci set luci.main.lang='zh-cn' 2>/dev/null
 uci commit luci
+# luci-ssl 已提供 HTTPS；不强制跳转，HTTP 仍可用（自签证书会弹浏览器警告）
+if uci -q get uhttpd.main >/dev/null 2>&1; then
+	uci set uhttpd.main.redirect_https='0' 2>/dev/null
+	uci commit uhttpd
+fi
 
 # ---------- 7.5 守护进程 ----------
 # usteer 的 LuCI 页面调的是它自己的 ubus 对象（usteer.remote_hosts …），

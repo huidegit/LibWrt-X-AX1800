@@ -1,0 +1,19 @@
+# Tailscale UDP 吞吐优化（Linux 6.2+ 官方建议）：WAN 物理口开启 UDP GRO 转发
+# https://tailscale.com/kb/1320/performance-best-practices
+#
+# 放在 hotplug 而不是 rc.local：开机时 WAN 可能还没起来，且拨号/重连后设备会重建，
+# 每次 wan/wan6 ifup 都重新施加一次。ethtool 不支持该特性的网卡会静默跳过。
+# 注：NSS 硬件加速的流量不经过内核 GRO，本优化只影响 tailscaled 等走内核协议栈的 UDP 流量。
+
+[ "$ACTION" = "ifup" ] || exit 0
+case "$INTERFACE" in
+	wan|wan6) ;;
+	*) exit 0 ;;
+esac
+command -v ethtool >/dev/null 2>&1 || exit 0
+
+for dev in "$DEVICE" "$(uci -q get "network.$INTERFACE.device")"; do
+	[ -n "$dev" ] && [ -d "/sys/class/net/$dev" ] || continue
+	ethtool -K "$dev" rx-udp-gro-forwarding on rx-gro-list off >/dev/null 2>&1 \
+		&& logger -t ax1800 "UDP GRO forwarding 已开启: $dev"
+done

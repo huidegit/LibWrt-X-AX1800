@@ -1,12 +1,13 @@
 {
-  "_说明": "feed 钉子：把所有 feed 锁到已知良好提交，构建完全可复现。删除本文件即恢复浮动更新。已同步至 2026-12-13 上游最新提交，移除 passwall，新增 daeuniverse/openwrt-packages。",
-  "nss_packages": "f9cb6823d1f1",
-  "sqm_scripts_nss": "4b4ed8639229",
-  "packages": "549197cb3be7",
-  "luci": "4b4ebd805036",
-  "routing": "bfe1c696846e",
-  "telephony": "c58ec5a67039",
-  "istore": "a97ace34f2da",
-  "argon": "18aebbe2a76f",
-  "daeuniverse": "2feceaca37f9"
+  "_说明": "feed 钉子：必须写 40 位完整 SHA（GitHub 不支持按短 SHA fetch，短 SHA 会让钉子静默失效）。删除本文件即恢复浮动更新。基线 2026-12-13。",
+  "nss_packages": "f9cb6823d1f182990a3bf508af0999ce3f241305",
+  "sqm_scripts_nss": "4b4ed8639229be5e70cf94b73cdf7dbc09e66d5d",
+  "packages": "549197cb3be7e3c6ebd9bed6fe3723bdb8ab5e7e",
+  "luci": "4b4ebd805036409f37529d20c604cd795fa762b8",
+  "routing": "bfe1c696846e6c5bf69df97d155f639879cf9729",
+  "telephony": "c58ec5a6703966dcccb53d0919698c8aba3a9ef5",
+  "video": "094bf58da6682f895255a35a84349a79dab4bf95",
+  "istore": "a97ace34f2da358a015b094d326bba2697697f2e",
+  "argon": "18aebbe2a76f1047a8fd5d1ff26bf7c0e7eb834d",
+  "daeuniverse": "2feceaca37f9f54754a95a574a86220f508854ac"
 }

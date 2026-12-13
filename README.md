@@ -29,10 +29,10 @@
 |---|---|
 | **NSS 硬件加速** | `kmod-qca-nss-drv*` / `-ecm` / `kmod-qca-mcs`、PPPoE/L2TP/GRE/VLAN/Mesh/组播卸载、`SKB_RECYCLER` 多核回收器、1GB 内存画像调优 |
 | **透明代理** | **[honk](https://github.com/daeuniverse/honk)**（`honk` + `luci-app-honk` + `vmlinux-btf-builtin`，内置官方静态 musl 预编译版，含 Clash API / 原生 API / 内嵌 doona 面板与完整 BTF/ftrace/NFQUEUE 内核支持）；同时保留 **OpenClash**（二者请勿同时启用） |
-| **远程组网** | 官方 **Tailscale**（`tailscale` + `ca-bundle`），首启自动配好 `tailscale0` 接口与防火墙，公网 IPv6 环境自动点对点直连，纯 IPv4 自动打洞/DERP 兜底 |
+| **远程组网** | 官方 **Tailscale**（`tailscale` + `ca-bundle`），首启自动配好 `tailscale0` 接口与防火墙，WAN `ifup` 自动启用 UDP GRO 转发优化，公网 IPv6 环境自动点对点直连 |
 | **网络增强** | 全锥 NAT1（`firewall4` + `kmod-nft-fullcone`）、`usteer` 双频漫游引导、`ddns`（阿里云 / Cloudflare / DNSPod）、`sqm-scripts-nss`、UPnP、WOL、无线连接历史 |
 | **存储与共享** | `samba4`、`diskman`、`automount`、USB 3.0 驱动、`ext4` / `vfat` / `exfat` / `ntfs3` / `btrfs`、中文字符集 `cp936/utf8` |
-| **系统与界面** | `argon 3.x` 主题、`iStore`（`luci-app-store`）、`ttyd` 网页终端、`commands`、`autoreboot`、`zram-swap`、常用 LuCI 中文包 |
+| **系统与界面** | `argon 3.x` 主题、`luci-ssl`（支持 HTTPS 访问）、`iStore`（`luci-app-store`）、`ttyd` 网页终端、`commands`、`autoreboot`、`zram-swap`、`lsblk`、常用 LuCI 中文包 |
 
 完整插件清单与互斥说明见 **[ax1800/plugin-catalog.md](ax1800/plugin-catalog.md)**。
 
@@ -43,7 +43,7 @@
 | 配置项 | 默认值 |
 |---|---|
 | **管理地址** | `192.168.1.1` |
-| **管理员账号 / 密码** | `root` / `root`（**刷完第一件事请修改**） |
+| **管理员账号 / 密码** | `root` / `root`（构建时仅注入 SHA-512 哈希写入 `/etc/shadow`，`/rom` 无明文残留；**刷完第一件事请修改**） |
 | **Wi-Fi** | 双频合一，SSID `CLI`，`sae-mixed`（WPA2+WPA3），密码 `12345678` |
 | **无线参数** | 2.4G `HE20`、5G `HE80`（非 DFS 信道 149/153/157/161）、`country=CN`、11k/11v 开、11r 关 |
 | **网络 / IPv6** | WAN 默认 DHCP；LAN 已开启 IPv6（`ip6assign=60` + RA + Stateful DHCPv6） |
@@ -105,9 +105,10 @@ tailscale up --advertise-routes=192.168.1.0/24 --accept-routes --accept-dns=fals
 
 ```text
 WSL2（本地主用）  ax1800/scripts/local-build.sh 12288
-                  ├─ feeds.lock 锁定 + 二次构建清理 + daeuniverse/honk 预编译集成
-                  ├─ Rust 本地编译 LLVM（-j 4 防 OOM）
-                  ├─ 编译 + FIT 边界校验 + fwtool CRC 校验 + unsquashfs 内容自检
+                  ├─ feeds.lock（40 位完整 SHA）锁定 + 二次构建清理 + GOTOOLCHAIN=auto
+                  ├─ Rust 本地编译 LLVM（-j 4 防 OOM）+ daeuniverse/honk 预编译集成
+                  ├─ SHA-512 密码哈希注入（/rom 零明文）
+                  ├─ 编译 + FIT 边界 + fwtool CRC + honk/SKB 内核断言 + unsquashfs 自检
                   └─ 差分打包并签名自建 apk-repo
         │
         ▼
@@ -146,8 +147,8 @@ Windows 侧        ax1800/scripts/publish.sh
     ├── README.md                    # 详细构建、首启、honk 与 Tailscale 手册
     ├── device-partitions.md         # eMMC 28 分区表与救砖事实底稿
     ├── plugin-catalog.md            # 可编译插件清单与互斥说明
-    ├── config/                      # 机型 / 软件包 / iStore / 内核 / 软件源 / feeds.lock.json
-    ├── files/                       # rootfs 覆盖层（99-ax1800 / zz-ax1800 / rc.local / distfeeds）
+    ├── config/                      # 机型 / 软件包 / iStore / kernel-nss / kernel-dae / 6144 覆盖 / feeds.lock.json
+    ├── files/                       # rootfs 覆盖层（99-ax1800 / zz-ax1800 / rc.local / hotplug UDP GRO / distfeeds）
     ├── patches/
     │   └── honk-prebuilt.Makefile   # 官方静态预编译 honk-core（SHA256 校验）打包规则
     └── scripts/

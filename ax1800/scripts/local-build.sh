@@ -26,6 +26,14 @@ case "$KS" in
 	6144|12288) ;;
 	*) echo "[x] 内核分区只支持 6144 或 12288（当前 '$KS'）" >&2; exit 1 ;;
 esac
+# honk 需要内核 BTF，只有 12M 分区装得下；6144 模式整体剔除 honk 系列及对应断言
+if [ "$KS" = "12288" ]; then
+	HONK_PKGS="honk luci-app-honk vmlinux-btf-builtin"
+	HONK_FILES="etc/init.d/honk usr/bin/honk-core"
+else
+	HONK_PKGS=""
+	HONK_FILES=""
+fi
 # 退出码自写文件：外层 wsl.exe 的 $? 中转不可靠，脚本自己落地退出码
 trap 'echo $? > "$PWD/.build-exit"' EXIT
 REPO_SLUG="huidegit/LibWrt-X-AX1800"
@@ -37,13 +45,13 @@ export FORCE_UNSAFE_CONFIGURE=1
 step() { echo; echo "========== [$(date +%H:%M:%S)] $* =========="; }
 
 # ---------- 0. 预检 ----------
-# 最佳努力：弹出 Windows 日志窗口（本机构建时实时可见；失败静默不影响构建）
-for u in /mnt/c/Users/*/Music/LibWrt-X-AX1800/watch-build.bat; do
-	[ -f "$u" ] || continue
-	bw=$(wslpath -w "$u" 2>/dev/null) || continue
-	(/mnt/c/Windows/System32/cmd.exe /c start "" "$bw" >/dev/null 2>&1 &)
-	break
-done
+# 最佳努力：仅检查当前登录 Windows 用户目录下的 watch-build.bat（避免跨 Users/* 通配符误执行他人脚本）
+win_user=$(/mnt/c/Windows/System32/cmd.exe /c "echo %USERNAME%" 2>/dev/null | tr -d '\r\n' || true)
+if [ -n "$win_user" ] && [ -f "/mnt/c/Users/$win_user/Music/LibWrt-X-AX1800/watch-build.bat" ]; then
+	if bw=$(wslpath -w "/mnt/c/Users/$win_user/Music/LibWrt-X-AX1800/watch-build.bat" 2>/dev/null); then
+		(/mnt/c/Windows/System32/cmd.exe /c start "" "$bw" >/dev/null 2>&1 &)
+	fi
+fi
 
 step "0. 预检"
 [ -f Makefile ] && [ -d target/linux ] || { echo "[x] 请在源码树根目录执行" >&2; exit 1; }
@@ -70,19 +78,22 @@ done
 
 # feeds.lock：把所有 feed 钉到已知良好提交（构建完全可复现）。
 # 删除 ax1800/config/feeds.lock.json 即恢复浮动更新。
-# 注意：scripts/feeds 的 init 路径不支持 ;<sha> 直拼，所以这里 update 后手动 checkout。
+# 注意：
+#   1) scripts/feeds 的 init 路径不支持 ;<sha> 直拼，所以这里 update 后手动 checkout；
+#   2) GitHub 只允许按 40 位完整 SHA fetch，短 SHA 会让钉子静默失效（旧版就是这样）；
+#   3) checkout 后必须重建 feeds 索引，否则 install 用的还是 update 时 HEAD 的包列表。
 if [ -f ax1800/config/feeds.lock.json ]; then
 	echo "[i] 应用 feeds.lock 钉子"
 	for name in $(python3 -c "import json;print(' '.join(k for k in json.load(open('ax1800/config/feeds.lock.json')) if not k.startswith('_')))"); do
 		sha=$(python3 -c "import json;print(json.load(open('ax1800/config/feeds.lock.json'))['$name'])")
-		if [ -d "feeds/$name" ]; then
-			# 浅克隆在 update（pull）之后，旧 SHA 的对象可能已不在本地——
-			# 先按 SHA 精确 fetch 再 checkout，钉子才能真正生效
-			git -C "feeds/$name" fetch --depth 1 origin "$sha" >/dev/null 2>&1 || true
-			git -C "feeds/$name" checkout -q "$sha" 2>/dev/null && echo "  $name → $sha" \
-				|| echo "[w] $name 钉到 $sha 失败（feed 缺失或 sha 无效），保持浮动"
-		fi
+		[ ${#sha} -eq 40 ] || { echo "[x] feeds.lock 里 $name 不是 40 位完整 SHA（$sha）" >&2; exit 1; }
+		[ -d "feeds/$name/.git" ] || continue
+		git -C "feeds/$name" fetch -q --depth 1 origin "$sha" \
+			&& git -C "feeds/$name" checkout -q "$sha" \
+			|| { echo "[x] $name 钉到 $sha 失败（上游重写历史？更新 feeds.lock.json）" >&2; exit 1; }
+		echo "  $name → $(git -C "feeds/$name" rev-parse --short HEAD)"
 	done
+	./scripts/feeds update -i -a
 fi
 
 ./scripts/feeds install -a
@@ -104,10 +115,26 @@ grep -q 'download-ci-llvm=false' feeds/packages/lang/rust/Makefile \
 	&& echo "[+] rust 改为本地编译 LLVM（-j 4）" \
 	|| echo "[w] rust Makefile 补丁没打上（上游格式变了？）"
 
+# Go 工具链保险（natserver 同款）：防 feeds 锁定期间个别 Go 包（如 tailscale）要求更高小版本被 GOTOOLCHAIN=local 拒编
+GPM=feeds/packages/lang/golang/golang-package.mk
+if [ -f "$GPM" ] && grep -q 'GOTOOLCHAIN=local' "$GPM"; then
+	sed -i 's/GOTOOLCHAIN=local/GOTOOLCHAIN=auto/g' "$GPM"
+	echo "[+] golang-package.mk: GOTOOLCHAIN -> auto"
+fi
+
+lock_sha() {
+	[ -f ax1800/config/feeds.lock.json ] || { echo ""; return 0; }
+	python3 -c "import json,sys;print(json.load(open('ax1800/config/feeds.lock.json')).get(sys.argv[1],''))" "$1"
+}
+
+ISTORE_SHA=$(lock_sha istore)
 echo 'src-git istore https://github.com/linkease/istore.git' >> feeds.conf
 ./scripts/feeds update istore
-# 这棵树的 scripts/feeds 不支持 ;<sha> 直拼（会被当分支名 clone 失败），更新后手动钉住
-git -C feeds/istore checkout -q a97ace34f2da358a015b094d326bba2697697f2e
+if [ -n "$ISTORE_SHA" ]; then
+	git -C feeds/istore fetch -q --depth 1 origin "$ISTORE_SHA"
+	git -C feeds/istore checkout -q "$ISTORE_SHA"
+	./scripts/feeds update -i istore
+fi
 ./scripts/feeds install -p istore luci-app-store luci-lib-taskd taskd luci-lib-xterm
 test -f feeds/istore/luci/luci-app-store/Makefile || { echo "[x] istore feed 内容不对（luci-app-store 缺失）" >&2; exit 1; }
 
@@ -116,12 +143,14 @@ test -f feeds/istore/luci/luci-app-store/Makefile || { echo "[x] istore feed 内
 rm -rf package/luci-theme-argon package/luci-app-argon-config
 git init -q package/luci-theme-argon
 git -C package/luci-theme-argon remote add origin https://github.com/jerrykuku/luci-theme-argon.git
-echo "[i] 拉取 argon pinned commit…"
+ARGON_SHA=$(lock_sha argon)
+ARGON_REF="${ARGON_SHA:-HEAD}"
+echo "[i] 拉取 argon（${ARGON_REF}）…"
 # 代理偶发抖动会让 fetch 报 "could not read Username"（服务端瞬时 401）——重试 3 次
 argon_ok=0
 for i in 1 2 3; do
 	if GIT_TERMINAL_PROMPT=0 git -C package/luci-theme-argon fetch -q --depth 1 \
-		origin 18aebbe2a76f1047a8fd5d1ff26bf7c0e7eb834d; then
+		origin "$ARGON_REF"; then
 		argon_ok=1
 		break
 	fi
@@ -140,11 +169,13 @@ echo "[+] argon 3.x 已就位（pinned）"
 rm -rf package/daeuniverse
 git init -q package/daeuniverse
 git -C package/daeuniverse remote add origin https://github.com/daeuniverse/openwrt-packages.git
-echo "[i] 拉取 daeuniverse/openwrt-packages pinned commit…"
+DAE_SHA=$(lock_sha daeuniverse)
+DAE_REF="${DAE_SHA:-main}"
+echo "[i] 拉取 daeuniverse/openwrt-packages（${DAE_REF}）…"
 dae_ok=0
 for i in 1 2 3; do
 	if GIT_TERMINAL_PROMPT=0 git -C package/daeuniverse fetch -q --depth 1 \
-		origin 2feceaca37f9f54754a95a574a86220f508854ac; then
+		origin "$DAE_REF"; then
 		dae_ok=1
 		break
 	fi
@@ -168,10 +199,12 @@ cat ax1800/config/device.config >> .config
 cat ax1800/config/repos.config >> .config
 cat ax1800/config/packages.config >> .config
 cat ax1800/config/packages-store.config >> .config
+cat ax1800/config/kernel-nss.config >> .config
 if [ "$KS" != "6144" ]; then
 	cat ax1800/config/kernel-dae.config >> .config
 else
-	echo "[w] 6144 模式：跳过 kernel-dae.config（BTF/XDP 内核装不进 6M 分区）"
+	echo "[w] 6144 模式：跳过 kernel-dae.config（BTF 内核装不进 6M 分区），并剔除 honk 系列"
+	cat ax1800/config/no-honk-6144.config >> .config
 fi
 cat ax1800/config/apk-repo.config >> .config
 
@@ -205,11 +238,14 @@ echo "===== 生效的关键项 ====="
 grep -E '^CONFIG_(TARGET_qualcommax_ipq60xx_DEVICE_jdcloud_re-ss-01|PACKAGE_luci-theme-argon|PACKAGE_luci-app-store|PACKAGE_honk|PACKAGE_luci-app-honk|PACKAGE_tailscale|PACKAGE_luci-app-usteer|PACKAGE_kmod-nft-fullcone|KERNEL_DEBUG_INFO_BTF|KERNEL_XDP_SOCKETS|VERSION_REPO)' .config || true
 grep -q '^CONFIG_PACKAGE_luci-theme-argon=y$' .config \
 	|| { echo "[x] argon 3.x 没被选中" >&2; exit 1; }
-for s in honk luci-app-honk vmlinux-btf-builtin tailscale \
+for s in $HONK_PKGS tailscale luci-app-openclash luci-ssl \
          kmod-veth kmod-sched-bpf kmod-nft-queue kmod-nfnetlink-queue; do
 	grep -q "^CONFIG_PACKAGE_$s=y$" .config \
-		|| { echo "[x] $s 没被选中（honk / Tailscale 依赖它）" >&2; exit 1; }
+		|| { echo "[x] $s 没被选中（honk / Tailscale / OpenClash 依赖它）" >&2; exit 1; }
 done
+if grep -q '^CONFIG_PACKAGE_dnsmasq=y$' .config; then
+	echo "[x] dnsmasq 与 dnsmasq-full 同时被选中" >&2; exit 1
+fi
 grep -q '^CONFIG_PACKAGE_luci-app-store=y$' .config \
 	|| { echo "[x] iStore 没被选中（查 feeds/istore 是否正常）" >&2; exit 1; }
 nkm=$(grep -c '^CONFIG_PACKAGE_kmod-.*=m$' .config || true)
@@ -234,15 +270,33 @@ fi
 [ -n "$usr" ] && echo "[w] 用户空间默认包未以 =y 进固件（可运行时安装）：$usr"
 echo "[+] DEFAULT 包降级检查通过（kmod 无降级）"
 
-# ---------- 3. 注入 root 密码 ----------
-step "3. 注入 root 密码"
-# 按用户决定：默认 root/root，刷机后自己改。'root' 无特殊字符，sed 直接换。
-sed -i 's/__ROOT_PASSWORD__/root/' files/etc/uci-defaults/99-ax1800
-if grep -q '__ROOT_PASSWORD__' files/etc/uci-defaults/99-ax1800; then
-	echo "[x] 密码注入失败，占位符还在" >&2
+# ---------- 3. 注入 root 密码（SHA-512 哈希，不落明文）----------
+step "3. 注入 root 密码哈希"
+# 可用环境变量 ROOT_PASSWORD 指定；不给则默认 root（刷机后请自行修改）。
+ROOT_PW="${ROOT_PASSWORD:-root}"
+ROOT_HASH=$(printf '%s\n' "$ROOT_PW" | openssl passwd -6 -stdin)
+case "$ROOT_HASH" in
+	'$6$'*) ;;
+	*) echo "[x] 生成密码哈希失败（openssl passwd -6）" >&2; exit 1 ;;
+esac
+	echo "$ROOT_HASH" | python3 -c "
+import sys
+h = sys.stdin.read().strip()
+p = 'files/etc/uci-defaults/99-ax1800'
+s = open(p, encoding='utf-8').read()
+assert '__ROOT_HASH__' in s, 'missing placeholder'
+open(p, 'w', encoding='utf-8').write(s.replace('__ROOT_HASH__', h))
+"
+if grep -q '__ROOT_HASH__' files/etc/uci-defaults/99-ax1800; then
+	echo "[x] 密码哈希注入失败，占位符还在" >&2
 	exit 1
 fi
-echo "[+] root 密码 = root（刷机后请自行修改）"
+if [ "$ROOT_PW" = "root" ]; then
+	echo "[w] root 密码 = root（默认值，刷机后请立即修改；可用 ROOT_PASSWORD=xxx 重新构建）"
+else
+	echo "[+] root 密码已按 ROOT_PASSWORD 注入（仅哈希进固件）"
+fi
+unset ROOT_PW
 
 # ---------- 4. 签名密钥 ----------
 step "4. apk 签名密钥"
@@ -318,10 +372,25 @@ echo "[+] 边界正确"
 		echo "[w] 没找到内核 .config，跳过 SKB 检查"
 	fi
 
+	# ---------- 内核配置自检：honk 硬性要求（12288 模式）----------
+	# 在编译期拦住「刷进去才发现 honk 起不来」的内核。
+	if [ -n "$KC" ] && [ -n "$HONK_PKGS" ]; then
+		miss=""
+		for k in DEBUG_INFO_BTF BPF_SYSCALL BPF_JIT CGROUP_BPF NET_NS; do
+			grep -q "^CONFIG_$k=y" "$KC" || miss="$miss $k"
+		done
+		[ -z "$miss" ] || { echo "[x] 内核缺 honk 必需项：$miss" >&2; exit 1; }
+		for k in NET_CLS_ACT NET_XGRESS; do
+			grep -q "^CONFIG_$k=y" "$KC" \
+				|| echo "[w] 内核 CONFIG_$k 未 =y，honk 的 TC/TCX 挂载可能失败" >&2
+		done
+		echo "[+] 内核满足 honk 要求（BTF / BPF / CGROUP_BPF / NET_NS）"
+	fi
+
 man=$(ls "$T"/*jdcloud_re-ss-01.manifest | head -1)
 echo "manifest: $(wc -l < "$man") 个包"
 	for p in luci-theme-argon luci-app-store luci-app-openclash luci-app-usteer \
-	         honk luci-app-honk vmlinux-btf-builtin tailscale \
+	         $HONK_PKGS tailscale luci-ssl \
 	         luci-app-autoreboot luci-app-samba4 luci-app-diskman \
 	         kmod-nft-fullcone kmod-veth kmod-sched-bpf kmod-nft-queue kmod-nfnetlink-queue \
 	         kmod-usb-storage kmod-fs-ntfs3 \
@@ -364,9 +433,11 @@ echo "manifest: $(wc -l < "$man") 个包"
 		else
 			FAIL=0
 			for fp in etc/uci-defaults/99-ax1800 etc/rc.local \
+			          etc/hotplug.d/iface/99-ax1800-udpgro \
 			          etc/apk/repositories.d/00-ax1800.list \
-			          etc/init.d/honk usr/bin/honk-core \
+			          $HONK_FILES \
 			          etc/init.d/tailscale usr/sbin/tailscaled \
+			          etc/init.d/openclash \
 			          www/luci-static/argon; do
 				if grep -qxF "$fp" "$LIST"; then echo "  ok   /$fp"; else echo "  MISSING /$fp"; FAIL=1; fi
 			done

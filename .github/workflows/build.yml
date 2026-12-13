@@ -34,7 +34,7 @@ env:
 
 jobs:
   build:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 350
     steps:
       - name: 腾磁盘
@@ -76,6 +76,22 @@ jobs:
           # 而 kiddin9 的副本有，且在本树上它的 Kconfig 符号完全没出现（run 41569582487）。
           cp feeds.conf.default feeds.conf
           ./scripts/feeds update -a
+
+          # 与 local-build.sh 同步套用 feeds.lock.json（40 位完整 SHA），保证 CI 与本地产物 100% 可复现
+          if [ -f ax1800/config/feeds.lock.json ]; then
+            echo "[i] 应用 feeds.lock 钉子"
+            for name in $(python3 -c "import json;print(' '.join(k for k in json.load(open('ax1800/config/feeds.lock.json')) if not k.startswith('_')))"); do
+              sha=$(python3 -c "import json;print(json.load(open('ax1800/config/feeds.lock.json'))['$name'])")
+              [ ${#sha} -eq 40 ] || { echo "::error::feeds.lock 里 $name 不是 40 位完整 SHA（$sha）"; exit 1; }
+              [ -d "feeds/$name/.git" ] || continue
+              git -C "feeds/$name" fetch -q --depth 1 origin "$sha" \
+                && git -C "feeds/$name" checkout -q "$sha" \
+                || { echo "::error::$name 钉到 $sha 失败"; exit 1; }
+              echo "  $name → $(git -C "feeds/$name" rev-parse --short HEAD)"
+            done
+            ./scripts/feeds update -i -a
+          fi
+
           ./scripts/feeds install -a
           # nss_packages 的 git 型包从 codelinaro 拉源码，上游会重写历史，锁定的
           # PKG_MIRROR_HASH 对不上重新生成的归档（2026-11-08 qca-nss-drv 实测）。
@@ -95,30 +111,58 @@ jobs:
             || { echo "::error::rust Makefile 补丁没打上（上游格式变了）"; exit 1; }
           echo "[+] rust 改为本地编译 LLVM（-j 4）"
 
+          # Go 工具链保险（natserver 同款）：防 feeds 锁定期间个别 Go 包（如 tailscale）要求更高小版本被 GOTOOLCHAIN=local 拒编
+          GPM=feeds/packages/lang/golang/golang-package.mk
+          if [ -f "$GPM" ] && grep -q 'GOTOOLCHAIN=local' "$GPM"; then
+            sed -i 's/GOTOOLCHAIN=local/GOTOOLCHAIN=auto/g' "$GPM"
+            echo "[+] golang-package.mk: GOTOOLCHAIN -> auto"
+          fi
+
+          lock_sha() {
+            [ -f ax1800/config/feeds.lock.json ] || { echo ""; return 0; }
+            python3 -c "import json,sys;print(json.load(open('ax1800/config/feeds.lock.json')).get(sys.argv[1],''))" "$1"
+          }
+
+          ISTORE_SHA=$(lock_sha istore)
           echo 'src-git istore https://github.com/linkease/istore.git' >> feeds.conf
           ./scripts/feeds update istore
-          # 这棵树的 scripts/feeds 不支持 ;<sha> 直拼（会被当分支名 clone 失败），更新后手动钉住
-          git -C feeds/istore checkout -q a97ace34f2da358a015b094d326bba2697697f2e
+          if [ -n "$ISTORE_SHA" ]; then
+            git -C feeds/istore fetch -q --depth 1 origin "$ISTORE_SHA"
+            git -C feeds/istore checkout -q "$ISTORE_SHA"
+            ./scripts/feeds update -i istore
+          fi
           ./scripts/feeds install -p istore luci-app-store luci-lib-taskd taskd luci-lib-xterm
           test -f feeds/istore/luci/luci-app-store/Makefile || { echo "::error::istore feed 内容不对"; exit 1; }
 
           # 3) 主题用 jerrykuku 的 argon 3.x（feed 里是 2.4.7，且 3.x 已把设置页并进主题包）
           #    pin 到固定 commit：master 浮动，上游一次 bad push 就会打挂构建
           ./scripts/feeds uninstall luci-theme-argon luci-app-argon-config || true
+          ARGON_SHA=$(lock_sha argon)
+          ARGON_REF="${ARGON_SHA:-HEAD}"
           rm -rf package/luci-theme-argon package/luci-app-argon-config
           git init -q package/luci-theme-argon
           git -C package/luci-theme-argon remote add origin https://github.com/jerrykuku/luci-theme-argon.git
-          git -C package/luci-theme-argon fetch -q --depth 1 origin 18aebbe2a76f1047a8fd5d1ff26bf7c0e7eb834d
+          for i in 1 2 3; do
+            GIT_TERMINAL_PROMPT=0 git -C package/luci-theme-argon fetch -q --depth 1 origin "$ARGON_REF" && break
+            [ "$i" -lt 3 ] || { echo "::error::argon 拉取失败（3 次）"; exit 1; }
+            sleep 3
+          done
           git -C package/luci-theme-argon checkout -q FETCH_HEAD
           test -f package/luci-theme-argon/Makefile
           grep -q 'PKG_VERSION:=3' package/luci-theme-argon/Makefile
 
           # 4) honk + luci-app-honk + vmlinux-btf-builtin（官方 daeuniverse/openwrt-packages，pinned）
           #    替换为预编译二进制 Makefile，免去在 CI 中维护 Rust nightly + bpf-linker
+          DAE_SHA=$(lock_sha daeuniverse)
+          DAE_REF="${DAE_SHA:-main}"
           rm -rf package/daeuniverse
           git init -q package/daeuniverse
           git -C package/daeuniverse remote add origin https://github.com/daeuniverse/openwrt-packages.git
-          git -C package/daeuniverse fetch -q --depth 1 origin 2feceaca37f9f54754a95a574a86220f508854ac
+          for i in 1 2 3; do
+            GIT_TERMINAL_PROMPT=0 git -C package/daeuniverse fetch -q --depth 1 origin "$DAE_REF" && break
+            [ "$i" -lt 3 ] || { echo "::error::daeuniverse 拉取失败（3 次）"; exit 1; }
+            sleep 3
+          done
           git -C package/daeuniverse checkout -q FETCH_HEAD
           rm -rf package/daeuniverse/dae package/daeuniverse/luci-app-dae package/daeuniverse/vmlinux-btf
           cp -f ax1800/patches/honk-prebuilt.Makefile package/daeuniverse/honk/Makefile
@@ -136,10 +180,14 @@ jobs:
           cat ax1800/config/repos.config >> .config
           cat ax1800/config/packages.config >> .config
           cat ax1800/config/packages-store.config >> .config
+          cat ax1800/config/kernel-nss.config >> .config
           if [ "${KS:-12288}" != "6144" ]; then
             cat ax1800/config/kernel-dae.config >> .config
+            HONK_PKGS="honk luci-app-honk vmlinux-btf-builtin"
           else
-            echo "::warning::6144 模式：跳过 kernel-dae.config（BTF/XDP 内核装不进 6M 分区）"
+            echo "::warning::6144 模式：跳过 kernel-dae.config（BTF 内核装不进 6M 分区），并剔除 honk 系列"
+            cat ax1800/config/no-honk-6144.config >> .config
+            HONK_PKGS=""
           fi
           cat ax1800/config/apk-repo.config >> .config
 
@@ -172,11 +220,14 @@ jobs:
           grep -E '^CONFIG_(TARGET_qualcommax_ipq60xx_DEVICE_jdcloud_re-ss-01|PACKAGE_luci-theme-argon|PACKAGE_luci-app-store|PACKAGE_honk|PACKAGE_luci-app-honk|PACKAGE_tailscale|PACKAGE_luci-app-usteer|PACKAGE_luci-app-autoreboot|PACKAGE_kmod-nft-fullcone|KERNEL_DEBUG_INFO_BTF|KERNEL_XDP_SOCKETS|VERSION_REPO)' .config || true
           grep -q '^CONFIG_PACKAGE_luci-theme-argon=y$' .config \
             || { echo "::error::argon 3.x 没被选中（可能和 feed 里的包名冲突）"; exit 1; }
-          for s in honk luci-app-honk vmlinux-btf-builtin tailscale \
+          for s in $HONK_PKGS tailscale luci-app-openclash luci-ssl \
                    kmod-veth kmod-sched-bpf kmod-nft-queue kmod-nfnetlink-queue; do
             grep -q "^CONFIG_PACKAGE_$s=y$" .config \
-              || { echo "::error::$s 没被选中（honk / Tailscale 依赖它）"; exit 1; }
+              || { echo "::error::$s 没被选中（honk / Tailscale / OpenClash 依赖它）"; exit 1; }
           done
+          if grep -q '^CONFIG_PACKAGE_dnsmasq=y$' .config; then
+            echo "::error::dnsmasq 与 dnsmasq-full 同时被选中"; exit 1
+          fi
           nkm=$(grep -c '^CONFIG_PACKAGE_kmod-.*=m$' .config || true)
           echo "ALL_KMODS 生效：$nkm 个 kmod 以 =m 参与编译"
           [ "$nkm" -gt 800 ] || { echo "::error::ALL_KMODS 没生效（只看到 $nkm 个 kmod=m）"; exit 1; }
@@ -200,26 +251,29 @@ jobs:
             exit 1
           fi
 
-      - name: 注入 root 密码
+      - name: 注入 root 密码哈希（不落明文）
         env:
           RP: ${{ secrets.ROOT_PASSWORD }}
         run: |
           set -eu
-          python3 - "$RP" <<'PY'
+          pw="${RP:-root}"
+          [ -n "$pw" ] || pw="root"
+          hash=$(printf '%s\n' "$pw" | openssl passwd -6 -stdin)
+          case "$hash" in
+            '$6$'*) ;;
+            *) echo "::error::openssl passwd -6 生成哈希失败"; exit 1 ;;
+          esac
+          python3 - "$hash" <<'PY'
           import io, sys
-          pw = sys.argv[1].strip() or 'root'      # 没配 Secret 时默认 root
-          # 99-ax1800 用单引号包裹 ROOT_PW='...'，密码含 ' 会直接写坏脚本（首启配置全灭）；
-          # \ 和换行同样危险
-          if any(c in pw for c in "'\\\n\r"):
-              sys.exit("[x] ROOT_PASSWORD 含 ' \\ 或换行——会写坏 99-ax1800 的单引号包裹")
+          h = sys.argv[1].strip()
           p = 'files/etc/uci-defaults/99-ax1800'
           s = io.open(p, encoding='utf-8').read()
-          if '__ROOT_PASSWORD__' not in s:
-              sys.exit('[x] 99-ax1800 里找不到占位符 __ROOT_PASSWORD__')
-          io.open(p, 'w', encoding='utf-8').write(s.replace('__ROOT_PASSWORD__', pw))
+          if '__ROOT_HASH__' not in s:
+              sys.exit('[x] 99-ax1800 里找不到占位符 __ROOT_HASH__')
+          io.open(p, 'w', encoding='utf-8').write(s.replace('__ROOT_HASH__', h))
           PY
-          grep -q '__ROOT_PASSWORD__' files/etc/uci-defaults/99-ax1800 \
-            && { echo "::error::密码注入失败"; exit 1; } || true
+          grep -q '__ROOT_HASH__' files/etc/uci-defaults/99-ax1800 \
+            && { echo "::error::密码哈希注入失败"; exit 1; } || true
 
       - name: 写入 apk 签名密钥
         env:
@@ -238,7 +292,8 @@ jobs:
       - name: 缓存工具链与构建输出 (cachewrtbuild)
         # EmptyGhost 同款：专用 OpenWrt 构建缓存 action，比手搓 staging_dir 缓存
         # 更聪明（自动处理 stamp 时间戳、增量失效），账号解锁恢复 CI 后直接受益
-        uses: HiGarfield/cachewrtbuild@main
+        # 锁定固定 40 位 Commit SHA，防止第三方浮动分支供应链劫持
+        uses: HiGarfield/cachewrtbuild@3c396d6d42253c392a1c7c2ca996869c3d5b5853
         with:
           ccache: false
           prefix: ax1800
@@ -275,8 +330,13 @@ jobs:
 
           man=$(ls bin/targets/qualcommax/ipq60xx/*jdcloud_re-ss-01.manifest | head -1)
           echo "manifest: $(wc -l < "$man") 个包"
+          if [ "${KS:-12288}" != "6144" ]; then
+            HONK_PKGS="honk luci-app-honk vmlinux-btf-builtin"
+          else
+            HONK_PKGS=""
+          fi
           for p in luci-theme-argon luci-app-store luci-app-openclash luci-app-usteer \
-                   honk luci-app-honk vmlinux-btf-builtin tailscale \
+                   $HONK_PKGS tailscale luci-ssl \
                    luci-app-autoreboot luci-app-samba4 luci-app-diskman kmod-nft-fullcone \
                    kmod-veth kmod-sched-bpf kmod-nft-queue kmod-nfnetlink-queue \
                    kmod-usb-storage kmod-fs-ntfs3 \
@@ -316,6 +376,20 @@ jobs:
               || echo "::warning::内核 SKB_RECYCLER 未启用（$kc）——性能优化项，非致命"
           else
             echo "::warning::没找到内核 .config，跳过 SKB 检查"
+          fi
+
+          # 内核配置自检：honk 硬性要求（12288 模式）
+          if [ -n "$kc" ] && [ "${KS:-12288}" != "6144" ]; then
+            miss=""
+            for k in DEBUG_INFO_BTF BPF_SYSCALL BPF_JIT CGROUP_BPF NET_NS; do
+              grep -q "^CONFIG_$k=y" "$kc" || miss="$miss $k"
+            done
+            [ -z "$miss" ] || { echo "::error::内核缺 honk 必需项：$miss"; exit 1; }
+            for k in NET_CLS_ACT NET_XGRESS; do
+              grep -q "^CONFIG_$k=y" "$kc" \
+                || echo "::warning::内核 CONFIG_$k 未 =y，honk 的 TC/TCX 挂载可能失败"
+            done
+            echo "[+] 内核满足 honk 要求（BTF / BPF / CGROUP_BPF / NET_NS）"
           fi
 
           {

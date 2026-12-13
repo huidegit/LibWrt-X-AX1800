@@ -11,15 +11,18 @@
 | `ax1800/device-partitions.md` | **设备与分区事实底稿**：eMMC 28 项分区、设备号换算、6M/12M 边界、GPT 修复、`p27` 数据盘与恢复 |
 | `ax1800/plugin-catalog.md` | 可编译插件选型表（已内置 / 可选 / 互斥与内存代价） |
 | `ax1800/config/device.config` | 机型、版本串、中文默认设置、`argon` 主题、`kmod-tcp-bbr` |
-| `ax1800/config/packages.config` | 选中的软件包（`honk` / `OpenClash` / `Tailscale` / NSS 子模块 / 存储 / 工具 / 中文） |
+| `ax1800/config/packages.config` | 选中的软件包（`honk` / `OpenClash` / `Tailscale` / `luci-ssl` / `lsblk` / NSS 子模块 / 存储 / 工具 / 中文） |
 | `ax1800/config/packages-store.config` | 官方 `linkease/istore` 及其依赖（含 `xz-utils`） |
-| `ax1800/config/kernel-dae.config` | `honk`/`dae` 内核能力（BTF / XDP / kprobe / ftrace / bpf）+ 1GB 内存画像 + `SKB_RECYCLER` + NSS 调优 |
+| `ax1800/config/kernel-nss.config` | 与分区大小无关的 1GB 内存画像 + `SKB_RECYCLER` + NSS Mesh/组播/qdisc 优化（6144 与 12288 均加载） |
+| `ax1800/config/kernel-dae.config` | 仅 12M 模式加载的 `honk`/`dae` 内核能力（BTF / XDP / kprobe / ftrace / cgroup BPF / netns） |
+| `ax1800/config/no-honk-6144.config` | 6M（6144）模式专用覆盖：自动剔除无 BTF 时无法运行的 `honk` 系列 |
 | `ax1800/config/repos.config` | 运行时 `apk` 源与 feed 开关 |
 | `ax1800/config/apk-repo.config` | 自建 `apk` 源签名开关（`CONFIG_SIGNED_PACKAGES=y`） |
-| `ax1800/config/feeds.lock.json` | 全部 feed 锁定 SHA（删除该文件即恢复浮动更新） |
+| `ax1800/config/feeds.lock.json` | 全部 10 个外部源的 **40 位完整 SHA** 钉子（本地与 CI 共用单一事实源；删除该文件即恢复浮动更新） |
 | `ax1800/patches/honk-prebuilt.Makefile` | 官方预编译 `honk-core`（`aarch64-unknown-linux-musl-full`，含 SHA256 校验）打包规则 |
-| `ax1800/files/etc/uci-defaults/99-ax1800` | 首启配置：时区、源钉扎、root 密码、LAN/WAN/IPv6、NAT1、`Tailscale` 接口与防火墙、Wi-Fi、主题 |
+| `ax1800/files/etc/uci-defaults/99-ax1800` | 首启配置：时区、源钉扎、root 密码哈希写入 `/etc/shadow`、LAN/WAN/IPv6、NAT1、`Tailscale` 接口与防火墙、Wi-Fi、主题 |
 | `ax1800/files/etc/uci-defaults/zz-ax1800` | 排在 `99-default-settings-chinese` 之后重放 IPv6 / 中文语言 / `usteer` 菜单汉化 |
+| `ax1800/files/etc/hotplug.d/iface/99-ax1800-udpgro` | WAN/WAN6 `ifup` 时自动开启网卡 UDP GRO 转发（提升 `Tailscale` 直连吞吐） |
 | `ax1800/files/etc/rc.local` | 开机包源自愈（防 `mirrors.vsean.net` 回归） |
 | `ax1800/files/etc/apk/repositories.d/distfeeds.list` | 静态 `distfeeds` 覆盖，剔除上游死链 |
 | `ax1800/scripts/local-build.sh` | **WSL2 本地一键构建**：feeds 清理与锁定 → 配置 → 编译 → 多重校验 → 差分签名 `apk-repo` |
@@ -42,10 +45,10 @@ sh ax1800/scripts/local-build.sh 12288        # 12M 表（honk 必须）；原�
 ```
 
 **脚本内置防坑机制**：
-1. **二次构建防撞**：更新 feeds 前先 `git checkout -f -- .` 清理上次 `sed` 残留，detached HEAD 降级为警告后按 `feeds.lock.json` 精确检出。
-2. **Rust 本地编 LLVM 限并发**：自动关闭 `download-ci-llvm`（防上游过期 404）并设 `x.py -j 4`（防并行链接打爆 20G 内存导致 WSL2 崩溃）。
-3. **网络抖动重试**：拉取 `argon` 与 `daeuniverse/openwrt-packages` 均内置 3 次重试。
-4. **四重产物校验**：FIT/SquashFS 边界校验 → `fwtool -i` 元数据 CRC 校验 → 内核 `CONFIG_SKB_RECYCLER=y` 校验 → `unsquashfs` 解包验证 `honk-core`、`tailscaled`、首启脚本与 `00-ax1800.list`。
+1. **40 位完整 SHA 锁定与二次构建防撞**：更新 feeds 前清理上次 `sed` 残留，按 `feeds.lock.json` 40 位完整 SHA 精确 fetch/checkout 后执行 `feeds update -i` 重建索引（本地与 GitHub Actions 完全同源）。
+2. **Rust / Go 工具链防雷**：Rust 关闭 `download-ci-llvm` 并设 `x.py -j 4` 防 OOM；Go 自动将 `GOTOOLCHAIN=local` 改为 `auto` 防小版本拒编。
+3. **SHA-512 密码哈希注入**：用 `openssl passwd -6` 在构建期生成哈希注入 `99-ax1800`，只读 `/rom` 与公开固件中不留任何明文密码（可通过 `ROOT_PASSWORD=xxx` 自定义）。
+4. **五重产物校验**：FIT/SquashFS 边界校验 → `fwtool -i` 元数据 CRC 校验 → 内核 `CONFIG_SKB_RECYCLER=y` 校验 → 内核 `honk` 硬依赖（`DEBUG_INFO_BTF` / `BPF_SYSCALL` / `BPF_JIT` / `CGROUP_BPF` / `NET_NS`）编译期断言 → `unsquashfs` 解包清单与源地址校验。
 
 ### 2.2 发布（Windows Git Bash）
 
