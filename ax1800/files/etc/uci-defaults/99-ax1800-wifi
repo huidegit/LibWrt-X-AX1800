@@ -1,5 +1,6 @@
 #!/bin/sh
 # 未完成时保留本文件，下一次启动仍可继续。
+[ -f /etc/config/.ax1800-inited ] || exit 1
 [ -f /etc/config/.ax1800-wifi-pending ] || exit 0
 sh /usr/libexec/ax1800-wifi && exit 0
 sh /usr/libexec/ax1800-wifi retry </dev/null >/dev/null 2>&1 &

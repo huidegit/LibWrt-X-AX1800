@@ -8,6 +8,7 @@
 |---|---|
 | `config/device.config` | 目标设备、默认主题和设备级配置 |
 | `config/packages.config`、`config/packages-store.config` | 主软件包与 iStore 配置 |
+| `config/defaults.json` | 首启网络、无线、服务和资源默认项 |
 | `config/kernel-nss.config`、`config/kernel-dae.config`、`config/no-honk-6144.config` | NSS、12M honk 能力及 6M 覆盖配置 |
 | `config/feeds.lock.json` | 构建所用 feed 的完整提交号 |
 | `config/repos.config`、`config/apk-repo.config` | APK 运行时源和签名配置 |
@@ -34,11 +35,21 @@ sh ax1800/scripts/local-build.sh 12288  # 12M；包含 honk
 sh ax1800/scripts/local-build.sh 6144   # 6M；不包含 honk
 ```
 
-脚本会获取完整 Git 历史以计算上游 merge-base，按 `feeds.lock.json` 固定 feeds，应用布局配置，编译并检查 factory/sysupgrade 镜像。不要在另一个工作树的构建目录里混用产物。
+脚本会获取完整 Git 历史以计算上游 merge-base，按 `feeds.lock.json` 固定 feeds，应用布局与默认设置，编译并检查 factory/sysupgrade 镜像。编辑 `config/defaults.json` 可调整本地默认值。环境变量 `AX1800_HOSTNAME`、`AX1800_LAN_IP` 和 `AX1800_WIFI_SSID_PREFIX` 可以覆盖主机名、LAN 地址和 SSID 前缀。不要在另一个工作树的构建目录里混用产物。
 
 ### 2.2 密码与 APK 签名密钥
 
-`ROOT_PASSWORD` 可设置固件的 root 密码。未设置时工程默认值为 `root`；第一次登录后应立即更改。构建脚本只把 SHA-512 crypt 哈希写入 rootfs，不将明文写入镜像。
+构建必须设置非空、单行的 `ROOT_PASSWORD`，否则本地和 CI 构建都会失败，不再生成共用默认密码。脚本只把 SHA-512 crypt 哈希写入 rootfs，不将明文写入镜像或日志。同一镜像的设备共用初始 root 密码；请为发布设置专用密码，并在首次登录后修改。GitHub Actions 需配置 `ROOT_PASSWORD` Secret。
+
+本地构建前可在 Bash 中交互读取密码，避免把明文写入命令历史。
+
+```bash
+IFS= read -rsp '请输入固件初始 root 密码 ' ROOT_PASSWORD
+printf '\n'
+export ROOT_PASSWORD
+sh ax1800/scripts/local-build.sh 12288
+unset ROOT_PASSWORD
+```
 
 APK 仓库使用 ECDSA 签名。设置 `APK_SIGNING_KEY_FILE` 指向长期保存的私钥，或将 `private-key.pem` 放在仓库根目录。缺少本地密钥时，构建脚本会创建新密钥；此类镜像不能访问由其他私钥签名的仓库。正式发布时要持续复用同一把密钥，并在 GitHub Secrets 中配置 `APK_SIGNING_KEY`。私钥不能提交到 Git。
 
@@ -46,8 +57,8 @@ APK 仓库使用 ECDSA 签名。设置 `APK_SIGNING_KEY_FILE` 指向长期保存
 
 - Pull request 运行脚本、镜像校验器和升级边界的快速检查；不执行固件交叉编译。
 - `25.12-nss` 上适配代码变更默认执行 12M 构建，并在校验通过后自动发布 Release 和 APK 源。
-- 手动运行 **Build AX1800** 时可选 `6144`、`12288` 或 `both`。`both` 用于并行验证，不能同时用于正式发布。
-- 手动运行 **Build AX1800** 可选择一种布局并勾选 `publish` 发布；`both` 仅用于并行验证。发布前必须配置稳定的 `APK_SIGNING_KEY`。
+- 手动运行 **Build AX1800** 时可选 `6144`、`12288` 或 `both`，也可覆盖主机名、LAN 地址和 SSID 前缀。`both` 用于并行验证，不能同时用于正式发布。
+- 单一布局可勾选 `publish` 发布。发布前必须配置稳定的 `APK_SIGNING_KEY`。
 - 纯 Markdown 修改不触发该固件工作流。上游同步目前只能手动运行；同步变更进入默认分支后，匹配触发路径的提交会自动构建和发布。
 
 ## 3. 构建产物和刷前校验
@@ -73,21 +84,24 @@ python3 verify-firmware.py <固件镜像.bin>
 
 ### 4.1 基础网络与密码
 
-- LAN 管理地址为 `192.168.1.1`，WAN 默认 DHCP。光猫桥接时可在 LuCI 将 WAN 协议改为 PPPoE 并填写宽带凭据。
-- 固件默认 root 密码由构建参数决定；未设置 `ROOT_PASSWORD` 时为 `root`。首次登录后立即更改。
-- IPv6 LAN RA/DHCPv6、全锥 IPv4 NAT、Argon 主题和时区由首启脚本设置。
+- 默认主机名为 `AX1800-Pro`，LAN 管理地址为 `192.168.1.1`，WAN 默认 DHCP。可以在构建表单或 `config/defaults.json` 修改主机名和 LAN 地址。光猫桥接时可在 LuCI 将 WAN 协议改为 PPPoE 并填写宽带凭据。
+- 构建时必须提供非空的 `ROOT_PASSWORD`。同一镜像的设备共用该初始 root 密码，首次登录后建议修改。LuCI 默认地址为 `https://192.168.1.1`，如果构建时自定义了 LAN 地址，请使用发布说明中的地址。证书为自签时浏览器会提示信任确认。
+- 首次刷入后先用网线 SSH 登录路由器，运行 `cat /root/ax1800-wifi.txt` 查看本机随机生成的无线名称和密码，再连接 Wi-Fi。这个文件和凭据会在保留配置升级时保存。
+- IPv6 使用 WAN DHCPv6/前缀委派和 LAN `/60`，RA 只有在上游提供可用公网前缀时才通告默认路由。首启也设置 24 小时 DHCP 租期、8000 项 DNS 缓存、256 MiB LZO ZRAM 和 256 KiB 系统日志。
+- 全锥 IPv4 NAT、Argon 主题和时区由首启配置设置。uSteer 自启动；Tailscale、OpenClash、honk、Samba、UPnP 和 SQM 默认不自启动。已有安装升级时保留 Tailscale 原有启用状态。
 
 ### 4.2 无线配置
 
-首次安装会生成双频默认 AP。ath11k 的两个频段可能分时注册，因此热插拔脚本会尝试补齐缺失频段。初始化只接管系统默认的开放配置；已自定义的 SSID、加密与已完成的 radio 不会被重写。5G 默认使用 HE80，并限制在 149/153/157/161 信道候选集合；实际可用信道仍受地区法规和设备校准限制。
+首次安装会生成带随机后缀的双频 AP 名称（默认为 `AX1800-XXXXXX`）和本机随机密码。ath11k 的两个频段可能分时注册，因此热插拔脚本会尝试补齐缺失频段。初始化只接管系统默认的开放配置。已自定义的 SSID、加密与已完成的 radio 不会被重写。2.4G 使用 HE20 和 1/6/11 候选信道，5G 使用 HE80 和 36/40/44/48/149/153/157/161 候选信道。实际可用信道仍受地区法规和设备校准限制。
 
 若某个频段尚未就绪，检查 `iw dev`、`logread` 和 `/etc/config/.ax1800-wifi-pending`。不要删除无线配置或重置设备来处理暂时的 radio 延迟。
 
 ### 4.3 Tailscale 与代理
 
-首启脚本会为 `tailscale0` 补齐缺失的网络/防火墙配置，同时保留已有自定义项。完成后可在 SSH 中授权：
+首启脚本会为 `tailscale0` 补齐网络接口，同时保留已有自定义项。Tailscale 默认关闭，也不预建 LAN/WAN 转发；准备启用子网路由时，在防火墙中按需配置转发，再于 SSH 中授权：
 
 ```sh
+/etc/init.d/tailscale enable
 /etc/init.d/tailscale start
 tailscale up --advertise-routes=192.168.1.0/24 --accept-routes --accept-dns=false
 ```
@@ -121,6 +135,7 @@ ax1800-status
 
 ## 7. 文档与变更
 
+- [同型号配置对比与默认值建议](config-comparison.md)
 - [设备硬件和分区记录](device-partitions.md)
 - [插件清单](plugin-catalog.md)
 - 根目录 [README](../README.md) 与 [English overview](../README-en.md)

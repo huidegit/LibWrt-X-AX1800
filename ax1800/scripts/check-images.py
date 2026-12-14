@@ -69,9 +69,11 @@ def check_pair(factory, size, upgrade, limit, root):
 
 def check_root(root, ks, tag):
     files = set(subprocess.check_output(['unsquashfs', '-l', root], text=True).splitlines())
-    required = ['etc/rc.local', 'etc/hotplug.d/iface/99-ax1800-udpgro',
+    required = ['etc/ax1800/defaults.json', 'etc/rc.local', 'etc/hotplug.d/iface/99-ax1800-udpgro',
                 'etc/uci-defaults/99-ax1800-wifi', 'etc/apk/repositories.d/00-ax1800.list',
-                'lib/upgrade/zz-ax1800.sh', 'usr/sbin/ax1800-status', 'usr/libexec/ax1800-wifi',
+                'lib/upgrade/zz-ax1800.sh', 'lib/upgrade/keep.d/ax1800',
+                'lib/wifi/mac80211.uc',
+                'usr/sbin/ax1800-status', 'usr/libexec/ax1800-wifi',
                 'etc/hotplug.d/ieee80211/99-ax1800-wifi',
                 'etc/init.d/tailscale', 'usr/sbin/tailscaled', 'etc/init.d/openclash',
                 'www/luci-static/argon']

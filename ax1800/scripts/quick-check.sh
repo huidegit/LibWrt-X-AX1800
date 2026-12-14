@@ -8,6 +8,8 @@ for script in ax1800/scripts/*.sh ax1800/files/etc/uci-defaults/* ax1800/files/e
 	sh -n "$script"
 done
 
+python3 -B ax1800/scripts/prepare-defaults.py --check
+
 if [ -z "${FWTOOL:-}" ]; then
 	rule=package/system/fwtool/Makefile
 	date=$(sed -n 's/^PKG_SOURCE_DATE:=//p' "$rule")

@@ -21,12 +21,25 @@ on:
         description: '正式发布 Release 和 APK 源（仅默认分支单一布局）'
         type: boolean
         default: false
+      hostname:
+        description: '设备主机名'
+        type: string
+        default: ''
+      lan_ip:
+        description: 'LAN IPv4 管理地址'
+        type: string
+        default: ''
+      wifi_ssid_prefix:
+        description: '首次启动的 Wi-Fi 名称前缀'
+        type: string
+        default: ''
   pull_request:
     branches: [25.12-nss]
     paths:
       - 'ax1800/**'
       - '!ax1800/**/*.md'
       - '.github/workflows/build.yml'
+      - 'package/network/config/wifi-scripts/files/lib/wifi/mac80211.uc'
       - 'target/linux/qualcommax/image/ipq60xx.mk'
       - 'target/linux/qualcommax/ipq60xx/base-files/lib/upgrade/platform.sh'
   push:
@@ -35,6 +48,7 @@ on:
       - 'ax1800/**'
       - '!ax1800/**/*.md'
       - '.github/workflows/build.yml'
+      - 'package/network/config/wifi-scripts/files/lib/wifi/mac80211.uc'
       - 'target/linux/qualcommax/image/ipq60xx.mk'
       - 'target/linux/qualcommax/ipq60xx/base-files/lib/upgrade/platform.sh'
 
@@ -47,6 +61,9 @@ permissions:
 
 env:
   TZ: Asia/Shanghai
+  AX1800_HOSTNAME: ${{ inputs.hostname }}
+  AX1800_LAN_IP: ${{ inputs.lan_ip }}
+  AX1800_WIFI_SSID_PREFIX: ${{ inputs.wifi_ssid_prefix }}
 
 jobs:
   check:
@@ -64,10 +81,16 @@ jobs:
           sparse-checkout: |
             ax1800
             package/system/fwtool
+            package/network/config/wifi-scripts/files/lib/wifi
             target/linux/qualcommax/image
             target/linux/qualcommax/ipq60xx/base-files/lib/upgrade
       - name: 快速检查脚本、两种布局及固件校验器
         run: sh ax1800/scripts/quick-check.sh
+      - name: Check firmware login configuration
+        if: github.event_name != 'pull_request'
+        env:
+          ROOT_PASSWORD: ${{ secrets.ROOT_PASSWORD }}
+        run: python3 -B ax1800/scripts/prepare-defaults.py --preflight
 
   build:
     needs: check
@@ -83,6 +106,10 @@ jobs:
     env:
       KS: ${{ matrix.kernel_size }}
       AX1800_VERIFY_ONLY: ${{ (github.event_name == 'push' || inputs.publish) && '0' || '1' }}
+      ARTIFACT_NAME: ax1800-${{ (github.event_name == 'push' || inputs.publish) && 'release' || 'verify' }}-${{ matrix.kernel_size }}k-${{ github.run_number }}-${{ github.run_attempt }}
+    outputs:
+      # 正式发布只构建一种布局。单独重跑 publish 时沿用成功构建的产物名。
+      release_artifact: ${{ env.AX1800_VERIFY_ONLY == '0' && env.ARTIFACT_NAME || '' }}
     steps:
       - name: 腾磁盘
         # 不用 easimon/maximize-build-space：它要重做 LVM，实测把根分区缩到装不下
@@ -255,7 +282,6 @@ jobs:
           fi
           sh ax1800/scripts/prepare-build.sh "$KS"
 
-          make defconfig
           echo "===== 生效的关键项 ====="
           grep -E '^CONFIG_(TARGET_qualcommax_ipq60xx_DEVICE_jdcloud_re-ss-01|PACKAGE_luci-theme-argon|PACKAGE_luci-app-store|PACKAGE_honk|PACKAGE_luci-app-honk|PACKAGE_tailscale|PACKAGE_luci-app-usteer|PACKAGE_luci-app-autoreboot|PACKAGE_kmod-nft-fullcone|KERNEL_DEBUG_INFO_BTF|KERNEL_XDP_SOCKETS|VERSION_REPO)' .config || true
           grep -q '^CONFIG_PACKAGE_luci-theme-argon=y$' .config \
@@ -291,29 +317,10 @@ jobs:
             exit 1
           fi
 
-      - name: 注入 root 密码哈希（不落明文）
+      - name: Render first-boot settings
         env:
-          RP: ${{ secrets.ROOT_PASSWORD }}
-        run: |
-          set -eu
-          pw="${RP:-root}"
-          [ -n "$pw" ] || pw="root"
-          hash=$(printf '%s\n' "$pw" | openssl passwd -6 -stdin)
-          case "$hash" in
-            '$6$'*) ;;
-            *) echo "::error::openssl passwd -6 生成哈希失败"; exit 1 ;;
-          esac
-          python3 - "$hash" <<'PY'
-          import io, sys
-          h = sys.argv[1].strip()
-          p = 'files/etc/uci-defaults/99-ax1800'
-          s = io.open(p, encoding='utf-8').read()
-          if '__ROOT_HASH__' not in s:
-              sys.exit('[x] 99-ax1800 里找不到占位符 __ROOT_HASH__')
-          io.open(p, 'w', encoding='utf-8').write(s.replace('__ROOT_HASH__', h))
-          PY
-          grep -q '__ROOT_HASH__' files/etc/uci-defaults/99-ax1800 \
-            && { echo "::error::密码哈希注入失败"; exit 1; } || true
+          ROOT_PASSWORD: ${{ secrets.ROOT_PASSWORD }}
+        run: python3 -B ax1800/scripts/prepare-defaults.py --install files
 
       - name: 写入 apk 签名密钥
         env:
@@ -369,7 +376,7 @@ jobs:
       - name: 上传 artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ax1800-${{ (github.event_name == 'push' || inputs.publish) && 'release' || 'verify' }}-${{ env.KS }}k-${{ github.run_number }}-${{ github.run_attempt }}
+          name: ${{ env.ARTIFACT_NAME }}
           path: |
             .build-exit
             .build-ready
@@ -396,7 +403,7 @@ jobs:
       - name: 下载通过校验的完整发布快照
         uses: actions/download-artifact@v4
         with:
-          name: ax1800-release-${{ inputs.kernel_size || '12288' }}k-${{ github.run_number }}-${{ github.run_attempt }}
+          name: ${{ needs.build.outputs.release_artifact || 'missing-release-artifact' }}
           path: ${{ github.workspace }}
       - name: 发布版本固件和 APK 源
         env:

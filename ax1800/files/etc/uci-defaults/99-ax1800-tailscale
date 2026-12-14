@@ -2,6 +2,7 @@
 # 保留配置升级也要执行；不能依赖旧版 .ax1800-inited。
 mark=/etc/config/.ax1800-tailscale-v1
 [ -f "$mark" ] && exit 0
+[ -f /etc/config/.ax1800-inited ] || exit 1
 
 get() { uci -q get "$1"; }
 default() {
@@ -23,6 +24,12 @@ default "network.$iface" interface
 default "network.$iface.proto" none
 default "network.$iface.device" tailscale0
 uci commit network || exit 1
+
+# 新装时由 99-ax1800 控制自启，保留配置升级时沿用 sysupgrade 恢复的服务状态。
+if ! /etc/init.d/tailscale enabled >/dev/null 2>&1; then
+	touch "$mark" || exit 1
+	exit 0
+fi
 
 zone=firewall.tailscale
 i=0
@@ -65,12 +72,7 @@ if [ "$(get "$zone.name")" = tailscale ]; then
 	default "$zone.masq" 1
 	default "$zone.mtu_fix" 1
 	forward tailscale lan
-	forward lan tailscale
-	forward tailscale wan
 fi
 uci commit firewall || exit 1
-if [ -x /etc/init.d/tailscale ]; then
-	/etc/init.d/tailscale enable || exit 1
-fi
 touch "$mark" || exit 1
 exit 0

@@ -48,7 +48,7 @@
 
 | 状态 | 软件包 | 用途与提示 |
 |---|---|---|
-| ✓ 6M/12M | `tailscale`、`ca-bundle` | 内置 Tailscale 客户端；首启配置准备 `tailscale0` 网络与防火墙。登录授权、子网路由审批在 Tailscale 控制台完成。 |
+| ✓ 6M/12M | `tailscale`、`ca-bundle` | 内置 Tailscale 客户端；首启配置准备 `tailscale0` 网络接口。服务默认关闭，也不会默认添加 LAN/WAN 转发规则；登录授权、子网路由和防火墙转发按需配置。 |
 | ○ | `luci-proto-wireguard`、`wireguard-tools`、`kmod-wireguard` | 需要独立 WireGuard 配置时，先确认模块 ABI 与固件匹配。 |
 | ○ | `luci-app-zerotier`、`luci-app-openvpn`、`frpc`、`cloudflared` | 其他 VPN 或内网接入方式；只开放必要的管理入口。 |
 

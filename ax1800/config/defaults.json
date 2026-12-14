@@ -1,0 +1,38 @@
+{
+  "hostname": "AX1800-Pro",
+  "lan_ip": "192.168.1.1",
+  "wan_protocol": "dhcp",
+  "ipv6_enabled": "1",
+  "dhcp_lease_time": "24h",
+  "dns_cache_size": 8000,
+  "zram_size_mb": 256,
+  "zram_comp_algo": "lzo",
+  "log_size_kib": 256,
+  "services": {
+    "usteer_enabled": "1",
+    "tailscale_enabled": "0",
+    "openclash_enabled": "0",
+    "honk_enabled": "0",
+    "samba_enabled": "0",
+    "upnp_enabled": "0",
+    "sqm_enabled": "0"
+  },
+  "https_redirect": "1",
+  "wifi": {
+    "ssid_prefix": "AX1800",
+    "country": "CN",
+    "band_2g": {
+      "htmode": "HE20",
+      "channels": [1, 6, 11]
+    },
+    "band_5g": {
+      "htmode": "HE80",
+      "channels": [36, 40, 44, 48, 149, 153, 157, 161]
+    },
+    "encryption": "sae-mixed",
+    "ieee80211k": "1",
+    "bss_transition": "1",
+    "ieee80211r": "0",
+    "pmf": "1"
+  }
+}

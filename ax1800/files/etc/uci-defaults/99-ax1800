@@ -1,111 +1,121 @@
 #!/bin/sh
-# AX1800 Pro 首启配置（OpenWrt uci-defaults，只执行一次）
-#
-# 覆盖面：主机名/时区、LAN 地址、root 密码、IPv6、WAN（默认 DHCP，以后改 PPPoE）、
-#        全锥 NAT1、主题。
-#
-# 注意：不要用 set -e —— uci 在某个 section 不存在时返回非零，会把整段掐断。
-
+# boot 在所有 uci-defaults 执行完后才删除成功的脚本。sysupgrade 写入
+# 10_disable_services，因此即使旧版未备份本项目的标记，也能识别保留配置升级。
 MARK=/etc/config/.ax1800-inited
 [ -f "$MARK" ] && exit 0
-
-log() { echo "[ax1800] $*"; }
-
-# ---------- 1. 系统 ----------
-uci set system.@system[0].hostname='OpenWrt' 2>/dev/null
-uci set system.@system[0].timezone='CST-8' 2>/dev/null
-uci set system.@system[0].zonename='Asia/Shanghai' 2>/dev/null
-uci -q delete system.ntp.server 2>/dev/null
-uci add_list system.ntp.server='ntp.aliyun.com' 2>/dev/null
-uci add_list system.ntp.server='cn.pool.ntp.org' 2>/dev/null
-uci commit system
-
-# ---------- 1.5 包源 ----------
-# LibWrt 的 default-settings-chn 首启会把 /etc/apk/repositories.d/distfeeds.list
-# 里的 downloads.immortalwrt.org 换成 system.@imm_init[0].apk_mirror，它的默认值
-# 是 mirrors.vsean.net —— 那个域名现在只回一个跟不过去的 302，apk 拿不到
-# packages.adb（wget error 8 / unexpected end of file），整个事务就记 1 个 error。
-# 这里先把它钉成官方源，那个脚本的 sed 就变成空操作。
-# 本文件排在 99-default-settings-chinese 之前（uci-defaults 按文件名顺序执行）。
-if ! uci -q get system.@imm_init[0] >/dev/null 2>&1; then
-	uci add system imm_init >/dev/null 2>&1
+if [ -f /etc/uci-defaults/10_disable_services ]; then
+	touch "$MARK" || exit 1
+	exit 0
 fi
-uci set system.@imm_init[0].apk_mirror='https://downloads.immortalwrt.org' 2>/dev/null
-uci commit system
 
-# ---------- 2. root 密码 ----------
-# 构建时注入的是 SHA-512 crypt 哈希（openssl passwd -6），不是明文——
-# 本文件会永久留在只读 /rom 里，明文密码写进来等于公开。没配 Secret(ROOT_PASSWORD) 时默认 root。
+# 仅在新装时设置初始密码。后续步骤失败重试时保留用户已经修改的密码。
 ROOT_HASH='__ROOT_HASH__'
 case "$ROOT_HASH" in
-	'$'*)
-		if grep -q '^root:' /etc/shadow; then
-			sed -i "s|^root:[^:]*:|root:${ROOT_HASH}:|" /etc/shadow && log "root 密码已设置"
-		fi
-		;;
-	*) log "未注入 root 密码哈希，保持系统默认" ;;
+	'$6$'*) ;;
+	*) echo '[ax1800] 没有有效的 root 密码哈希' >&2; exit 1 ;;
 esac
-
-# ---------- 3. 网络：LAN 固定 192.168.1.1，WAN 默认 DHCP ----------
-uci set network.lan.ipaddr='192.168.1.1' 2>/dev/null
-uci set network.lan.netmask='255.255.255.0' 2>/dev/null
-uci set network.lan.ip6assign='60' 2>/dev/null
-uci set network.lan.delegate='1' 2>/dev/null
-uci set network.wan.proto='dhcp' 2>/dev/null
-uci set network.wan6.proto='dhcpv6' 2>/dev/null
-
-uci commit network
-
-# ---------- 4. IPv6：LAN 侧 RA + DHCPv6 ----------
-uci set dhcp.lan.dhcpv6='server' 2>/dev/null
-uci set dhcp.lan.ra='server' 2>/dev/null
-# ra_flags 是 list 选项：必须 add_list 逐条加。写成含空格的单字符串，
-# odhcpd 解析不出 M/O 标志，"managed-config other-config" 会被当成一个未知 flag 丢弃
-uci -q delete dhcp.lan.ra_flags 2>/dev/null
-uci add_list dhcp.lan.ra_flags='managed-config' 2>/dev/null
-uci add_list dhcp.lan.ra_flags='other-config' 2>/dev/null
-uci set dhcp.lan.ra_default='1' 2>/dev/null
-uci commit dhcp
-
-# ---------- 5. 全锥 NAT1 ----------
-# LibWrt 的 firewall4 带 fullcone 补丁，fullconenat-nft 提供 kmod-nft-fullcone。
-# IPv6 不走全锥（fullcone6=0），IPv4 打开即为 NAT1。
-uci set firewall.@defaults[0].fullcone='1' 2>/dev/null
-uci set firewall.@defaults[0].fullcone6='0' 2>/dev/null
-# 代理要接管流量时不能开软件卸载，这里保持关闭（硬件加速由 NSS 负责）
-uci set firewall.@defaults[0].flow_offloading='0' 2>/dev/null
-uci set firewall.@defaults[0].flow_offloading_hw='0' 2>/dev/null
-
-uci commit firewall
-
-# ---------- 7. LuCI / 主题 ----------
-uci set luci.main.mediaurlbase='/luci-static/argon' 2>/dev/null
-uci set luci.main.lang='zh-cn' 2>/dev/null
-uci commit luci
-# luci-ssl 已提供 HTTPS；不强制跳转，HTTP 仍可用（自签证书会弹浏览器警告）
-if uci -q get uhttpd.main >/dev/null 2>&1; then
-	uci set uhttpd.main.redirect_https='0' 2>/dev/null
-	uci commit uhttpd
+grep -q '^root:' /etc/shadow || exit 1
+if grep -q '^root::' /etc/shadow; then
+	sed -i "s|^root::|root:${ROOT_HASH}:|" /etc/shadow || exit 1
 fi
 
-# ---------- 7.5 守护进程 ----------
-# usteer 的 LuCI 页面调的是它自己的 ubus 对象（usteer.remote_hosts …），
-# 守护进程没起来就会报 "No related RPC reply"。
-if [ -x /etc/init.d/usteer ]; then
-	/etc/init.d/usteer enable  >/dev/null 2>&1
-	/etc/init.d/usteer restart >/dev/null 2>&1
+defaults() {
+	local value
+	value=$(jsonfilter -i /etc/ax1800/defaults.json -e "@.$1") || return 1
+	[ -n "$value" ] && printf '%s\n' "$value"
+}
+
+set_service() {
+	local script="/etc/init.d/$1" enabled
+	enabled=$(defaults "services.${2:-$1}_enabled") || return 1
+	# 例如 6M 布局不安装 honk。
+	[ -x "$script" ] || return 0
+	case "$enabled" in
+		1) "$script" enable ;;
+		0) "$script" disable ;;
+		*) return 1 ;;
+	esac
+}
+
+# 由系统按正常顺序启动服务，避免在网络配置写完前重启守护进程。
+set_service tailscale || exit 1
+set_service openclash || exit 1
+set_service honk || exit 1
+set_service samba4 samba || exit 1
+set_service miniupnpd upnp || exit 1
+set_service sqm || exit 1
+set_service usteer || exit 1
+
+hostname=$(defaults hostname) || exit 1
+lan_ip=$(defaults lan_ip) || exit 1
+wan_protocol=$(defaults wan_protocol) || exit 1
+ipv6_enabled=$(defaults ipv6_enabled) || exit 1
+lease_time=$(defaults dhcp_lease_time) || exit 1
+dns_cache_size=$(defaults dns_cache_size) || exit 1
+zram_size=$(defaults zram_size_mb) || exit 1
+zram_comp_algo=$(defaults zram_comp_algo) || exit 1
+log_size=$(defaults log_size_kib) || exit 1
+https_redirect=$(defaults https_redirect) || exit 1
+
+# 先设置语言标记和 APK 源，防止后续 99-default-settings* 改回自动语言和失效镜像。
+# 中国时区和 NTP 使用 default-settings-chn 的配置。
+if ! uci -q get 'system.@imm_init[0]' >/dev/null; then
+	uci add system imm_init >/dev/null || exit 1
 fi
-# luci.ddns / luci.getDHCPLeases 这些对象来自 /usr/libexec/rpcd/ 下的脚本，
-# 首次开机后重新加载一次，避免页面报 RPC 无响应。
-/etc/init.d/rpcd reload >/dev/null 2>&1
+uci set 'system.@imm_init[0].apk_mirror=https://downloads.immortalwrt.org' || exit 1
+uci set "system.@system[0].hostname=$hostname" || exit 1
+uci set "system.@system[0].zram_size_mb=$zram_size" || exit 1
+uci set "system.@system[0].zram_comp_algo=$zram_comp_algo" || exit 1
+uci set "system.@system[0].log_size=$log_size" || exit 1
+uci set luci.main.mediaurlbase='/luci-static/argon' || exit 1
+uci set luci.main.lang='zh-cn' || exit 1
+uci set 'system.@imm_init[0].lang=1' || exit 1
 
-# ---------- 8. 应用 ----------
-/etc/init.d/firewall restart >/dev/null 2>&1
-/etc/init.d/dnsmasq restart >/dev/null 2>&1
+# luci-ssl 提供 TLS 和自签证书。uhttpd 缺少 HTTPS 监听时不会处理重定向。
+if [ -z "$(uci -q get uhttpd.main.listen_https)" ]; then
+	uci add_list uhttpd.main.listen_https='0.0.0.0:443' || exit 1
+	uci add_list uhttpd.main.listen_https='[::]:443' || exit 1
+fi
+uci set "uhttpd.main.redirect_https=$https_redirect" || exit 1
 
-# 只有全新安装才开启无线配置；旧版保留的 MARK 不能触发无线重置。
+uci set "network.lan.ipaddr=$lan_ip" || exit 1
+uci set network.lan.netmask='255.255.255.0' || exit 1
+uci set "network.wan.proto=$wan_protocol" || exit 1
+uci set network.globals.packet_steering='0' || exit 1
+uci set "dhcp.lan.leasetime=$lease_time" || exit 1
+uci set "dhcp.@dnsmasq[0].cachesize=$dns_cache_size" || exit 1
+uci -q delete dhcp.lan.ra_flags
+if [ "$ipv6_enabled" = 1 ]; then
+	uci set network.wan6.proto='dhcpv6' || exit 1
+	uci set network.wan6.reqaddress='try' || exit 1
+	uci set network.wan6.reqprefix='auto' || exit 1
+	uci set network.lan.ip6assign='60' || exit 1
+	uci set network.lan.delegate='1' || exit 1
+	uci set dhcp.lan.dhcpv6='server' || exit 1
+	uci set dhcp.lan.ra='server' || exit 1
+	uci set dhcp.lan.ra_slaac='1' || exit 1
+	uci set dhcp.lan.ra_default='0' || exit 1
+	uci add_list dhcp.lan.ra_flags='managed-config' || exit 1
+	uci add_list dhcp.lan.ra_flags='other-config' || exit 1
+else
+	uci set network.wan6.proto='none' || exit 1
+	uci -q delete network.lan.ip6assign
+	uci set dhcp.lan.dhcpv6='disabled' || exit 1
+	uci set dhcp.lan.ra='disabled' || exit 1
+	uci -q delete dhcp.lan.ra_default
+	uci -q delete dhcp.lan.ra_slaac
+fi
+
+# 使用 NSS 加速，避免与内核 flow offloading 叠加。仅 IPv4 使用全锥 NAT。
+uci set 'firewall.@defaults[0].fullcone=1' || exit 1
+uci set 'firewall.@defaults[0].fullcone6=0' || exit 1
+uci set 'firewall.@defaults[0].flow_offloading=0' || exit 1
+uci set 'firewall.@defaults[0].flow_offloading_hw=0' || exit 1
+for package in system luci uhttpd network dhcp firewall; do
+	uci commit "$package" || exit 1
+done
+
 touch /etc/config/.ax1800-wifi-pending || exit 1
 touch "$MARK" || exit 1
-touch /tmp/ax1800-firstboot
-log "基础配置已完成，Tailscale 迁移与无线初始化独立执行"
+echo '[ax1800] 基础配置已完成，Tailscale 迁移与无线初始化独立执行'
 exit 0

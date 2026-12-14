@@ -30,3 +30,10 @@ if [ "${AX1800_VERIFY_ONLY:-0}" = 1 ]; then
 fi
 printf '%s\n' "$source_sha" "$upstream" "$1" "$tag" > bin/ax1800-build
 echo "[+] $tag：源码 $source_sha，已合入上游 $upstream"
+
+# 两个入口使用同一份生效配置。Kconfig 会自动丢弃当前平台不可用的选项。
+make defconfig
+for symbol in IPQ_MEM_PROFILE_256 ATH11K_MEM_PROFILE_512M NSS_MEM_PROFILE_MEDIUM \
+              NSS_FIRMWARE_VERSION_11_4 ATH11K_NSS_MESH_SUPPORT; do
+	grep -Fx "CONFIG_$symbol=y" .config || { echo "[x] defconfig 后 $symbol 未生效" >&2; exit 1; }
+done

@@ -1,10 +1,12 @@
 #!/bin/sh
-# 首次启动时 ath11k 可能只注册了一个频段。只重试缺失的默认 AP。
+# 首启重试和热插拔共享一把锁，等待第二个频段时不占锁。
 CONFIG_DIR=${AX1800_CONFIG_DIR:-/etc/config}
+DEFAULTS_FILE=${AX1800_DEFAULTS_FILE:-/etc/ax1800/defaults.json}
+ROOT_DIR=${AX1800_ROOT_DIR:-/root}
 pending=$CONFIG_DIR/.ax1800-wifi-pending
+report=$ROOT_DIR/ax1800-wifi.txt
 [ -f "$pending" ] || exit 0
 
-# 首启兜底和 ieee80211 热插拔可能同时到达，等待期间不要占用锁。
 if [ "$1" = retry ]; then
 	for delay in 2 4 8 16 30; do
 		sleep "$delay"
@@ -14,57 +16,82 @@ if [ "$1" = retry ]; then
 	logger -t ax1800 '等待无线接口超时，保留进度，后续热插拔或重启时仅补缺失频段'
 	exit 1
 fi
+umask 077
 exec 9>"${AX1800_LOCK:-/var/lock/ax1800-wifi.lock}" || exit 1
 flock -n 9 || exit 1
 [ -f "$pending" ] || exit 0
 
-configure() {
-	uci set "$dev.disabled=0" || return 1
-	uci set "$dev.country=CN" || return 1
-	uci set "$dev.channel=auto" || return 1
-	case "$band" in
-		2g)
-			# 2.4G 只跑 20MHz：40MHz 在拥挤环境里反而更慢。
-			# 用 HE20 而不是 HT20——HT20 会让 mac80211 不开 ieee80211ax，2.4G 退回 11n（≈144Mbps 上限）
-			uci set "$dev.htmode=HE20" || return 1
-			uci set "$dev.noscan=0" || return 1
-			;;
-		5g)
-			# 5G 跑 HE80：160MHz 在 IPQ6000 上受 DFS/干扰影响，实测更差
-			uci set "$dev.htmode=HE80" || return 1
-			# 受限 ACS：候选限在非 DFS 集合（真机 2026-11-08 实测 auto 会落在
-			# DFS 信道 60，不支持 DFS 的手机/网卡完全看不到 5G SSID）。
-			# channels 是 list 选项：先清再逐条 add_list，保证重跑幂等。
-			uci -q delete "$dev.channels" 2>/dev/null
-			uci add_list "$dev.channels=149" || return 1
-			uci add_list "$dev.channels=153" || return 1
-			uci add_list "$dev.channels=157" || return 1
-			uci add_list "$dev.channels=161" || return 1
-			;;
-	esac
-	uci set "$iface.ssid=CLI" || return 1
-	uci set "$iface.key=12345678" || return 1
-	# WPA2-PSK + WPA3-SAE 混合；需要 wpad-openssl（目标默认，支持 SAE）
-	uci set "$iface.encryption=sae-mixed" || return 1
-	# 11k/11v 开（配合 usteer 做频段引导），11r 关（单机用不上，老设备还可能连不上）
-	uci set "$iface.ieee80211k=1" || return 1
-	uci set "$iface.bss_transition=1" || return 1
-	uci set "$iface.ieee80211r=0" || return 1
-	# SAE 需要 PMF 能力，用可选（1）而不是强制（2），兼容老客户端
-	uci set "$iface.ieee80211w=1" || return 1
-	uci set "$iface.isolate=0" || return 1
-	uci commit wireless || return 1
-	for key in "$dev.channel" "$dev.htmode" "$iface.ssid" "$iface.encryption" "$iface.key"; do
-		value=$(uci -q get "$key") || return 1
-		case "$value" in ''|*"'"*) return 1 ;; esac
-	done
+# 独立暂存改动。失败时启动末尾的 uci commit 不会写入不完整的 AP 配置。
+stage=$(mktemp -d) || exit 1
+trap 'rm -f "$stage/wireless"; rmdir "$stage"' EXIT
+staged() { uci -t "$stage" "$@"; }
+setting() { jsonfilter -i "$DEFAULTS_FILE" -e "@.wifi.$1"; }
+
+# 报告同时供迟到的 radio 读取，避免在 /etc/config 中另存非 UCI 格式的文件。
+credentials() {
+	if [ ! -f "$report" ]; then
+		prefix=$(setting ssid_prefix) || return 1
+		case "$prefix" in ''|*[!A-Za-z0-9_-]*) return 1 ;; esac
+		[ "${#prefix}" -le 24 ] || return 1
+		suffix=$(hexdump -n 3 -v -e '1/1 "%02X"' /dev/urandom) || return 1
+		key=$(hexdump -n 16 -v -e '1/1 "%02x"' /dev/urandom) || return 1
+		[ "${#suffix}" -eq 6 ] && [ "${#key}" -eq 32 ] || return 1
+		mkdir -p "$ROOT_DIR" || return 1
+		tmp=$(mktemp "$report.XXXXXX") || return 1
+		if ! printf 'Wi-Fi SSID: %s-%s\nWi-Fi password: %s\n' "$prefix" "$suffix" "$key" > "$tmp" ||
+			! mv "$tmp" "$report"; then
+			rm -f "$tmp"
+			return 1
+		fi
+	fi
+	ssid=$(sed -n 's/^Wi-Fi SSID: //p' "$report")
+	key=$(sed -n 's/^Wi-Fi password: //p' "$report")
+	case "$ssid" in ''|*[!A-Za-z0-9_-]*) return 1 ;; esac
+	case "$key" in *[!0-9a-f]*) return 1 ;; esac
+	[ "${#ssid}" -le 32 ] && [ "${#key}" -eq 32 ]
 }
 
-# mac80211.uc 只为未登记的 phy 创建 radioN / default_radioN。
+configure() {
+	country=$(setting country) || return 1
+	htmode=$(setting "band_$band.htmode") || return 1
+	channels=$(setting "band_$band.channels[*]") || return 1
+	encryption=$(setting encryption) || return 1
+	k=$(setting ieee80211k) || return 1
+	v=$(setting bss_transition) || return 1
+	r=$(setting ieee80211r) || return 1
+	pmf=$(setting pmf) || return 1
+	case "$country:$band:$htmode" in [A-Z][A-Z]:2g:HE20|[A-Z][A-Z]:5g:HE80) ;; *) return 1 ;; esac
+	[ -n "$channels" ] || return 1
+	case "$encryption:$pmf" in sae-mixed:[12]|psk2:[012]) ;; *) return 1 ;; esac
+	case "$k:$v:$r" in [01]:[01]:[01]) ;; *) return 1 ;; esac
+	credentials || return 1
+
+	staged set "$dev.country=$country" || return 1
+	staged set "$dev.channel=auto" || return 1
+	staged set "$dev.htmode=$htmode" || return 1
+	if [ "$band" = 2g ]; then
+		staged set "$dev.noscan=0" || return 1
+	fi
+	staged -q delete "$dev.channels"
+	for channel in $channels; do
+		staged add_list "$dev.channels=$channel" || return 1
+	done
+	staged set "$iface.key=$key" || return 1
+	staged set "$iface.ssid=$ssid" || return 1
+	staged set "$iface.encryption=$encryption" || return 1
+	staged set "$iface.ieee80211k=$k" || return 1
+	staged set "$iface.bss_transition=$v" || return 1
+	staged set "$iface.ieee80211r=$r" || return 1
+	staged set "$iface.ieee80211w=$pmf" || return 1
+	staged set "$iface.isolate=0" || return 1
+	staged set "$dev.disabled=0" || return 1
+	staged set "$iface.disabled=0" || return 1
+	staged commit wireless || return 1
+}
+
 [ "$1" = hotplug ] || wifi config >/dev/null 2>&1
 ready_2g=0
 ready_5g=0
-changed=''
 for radio in $(uci -q show wireless | sed -n 's/^wireless\.\([a-zA-Z0-9_]*\)=wifi-device$/\1/p'); do
 	dev="wireless.$radio"
 	band=$(uci -q get "$dev.band")
@@ -74,18 +101,14 @@ for radio in $(uci -q show wireless | sed -n 's/^wireless\.\([a-zA-Z0-9_]*\)=wif
 	[ "$(uci -q get "$iface.device")" = "$radio" ] || continue
 	[ "$(uci -q get "$iface.mode")" = ap ] || continue
 	if [ ! -f "$pending.$radio" ]; then
-		# 只接管系统生成的默认值；已自定义的 SSID 和加密保持不动，并记为已处理。
 		case "$(uci -q get "$iface.ssid"):$(uci -q get "$iface.encryption")" in
-			LibWrt:none|OpenWrt:none|:|:none)
+			LibWrt:none|OpenWrt:none)
 				configure || exit 1
-				changed="$changed $radio" ;;
+				wifi up "$radio" 9>&- >/dev/null 2>&1 || logger -t ax1800 "$radio 已配置，等待网络服务启动" ;;
 		esac
 		touch "$pending.$radio" || exit 1
 	fi
 	case "$band" in 2g) ready_2g=1 ;; 5g) ready_5g=1 ;; esac
-done
-for radio in $changed; do
-	wifi up "$radio" 9>&- >/dev/null 2>&1 || logger -t ax1800 "$radio 配置完成，等待网络服务启动"
 done
 [ "$ready_2g$ready_5g" = 11 ] || exit 1
 rm -f "$pending" "$pending".*

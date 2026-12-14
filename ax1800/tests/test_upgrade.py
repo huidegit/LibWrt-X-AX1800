@@ -4,6 +4,8 @@ import io
 import json
 import os
 from pathlib import Path
+import re
+import shlex
 import shutil
 import subprocess
 import tarfile
@@ -71,107 +73,196 @@ class UpgradeTest(unittest.TestCase):
                                         capture_output=True, text=True)
                 self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
 
-    def test_late_radio_is_configured_during_first_boot(self):
-        config = self.work / 'config'
+
+# The stub only needs named sections and single-token values. Keep each -t
+# directory private until commit, so a failed invocation cannot affect a retry.
+WIFI_UCI = '''#!/bin/sh
+if [ -n "$FAIL_WIFI_KEY" ]; then
+    case "$*" in *.key=*) exit 1 ;; esac
+fi
+if [ -n "$AX1800_TEST_REAL_UCI" ]; then
+    exec "$AX1800_TEST_REAL_UCI" -c "$AX1800_CONFIG_DIR" -t "$UCI_SAVEDIR" "$@"
+fi
+exec python3 -S - "$@" <<'PY'
+import os, sys
+config = os.environ['AX1800_CONFIG_DIR'] + '/wireless'
+savedir = os.environ['UCI_SAVEDIR']
+args = sys.argv[1:]
+while args[0] in ('-q', '-t'):
+    if args.pop(0) == '-t':
+        savedir = args.pop(0)
+stage = savedir + '/wireless'
+cmd, target = args
+if cmd == 'commit':
+    os.replace(stage, config)
+    sys.exit()
+sections = {}
+for line in open(stage if os.path.exists(stage) else config):
+    kind, name, value = line.split()
+    if kind == 'config':
+        options = []
+        sections['wireless.' + value] = (name, options)
+    else:
+        options.append((kind, name, value))
+if cmd == 'show':
+    for section, (kind, _) in sections.items():
+        print(section + '=' + kind)
+    sys.exit()
+key, _, value = target.partition('=')
+section, _, option = key.rpartition('.')
+if cmd == 'get':
+    if key in sections:
+        print(sections[key][0])
+    else:
+        values = [v for _, k, v in sections[section][1] if k == option]
+        if not values:
+            sys.exit(1)
+        print(*values)
+    sys.exit()
+options = sections[section][1]
+if cmd in ('set', 'delete'):
+    options[:] = [row for row in options if row[1] != option]
+if cmd != 'delete':
+    options.append(({'set': 'option', 'add_list': 'list'}[cmd], option, value))
+with open(stage, 'w') as out:
+    for section, (kind, options) in sections.items():
+        print('config', kind, section.split('.')[1], file=out)
+        for row in options:
+            print(*row, file=out)
+PY
+'''
+
+WIFI_JSONFILTER = '''#!/usr/bin/env python3
+import json, sys
+value = json.load(open(sys.argv[2]))
+expr = sys.argv[4]
+for key in expr.removeprefix('@.').removesuffix('[*]').split('.'):
+    if key not in value:
+        sys.exit(1)
+    value = value[key]
+for item in value if expr.endswith('[*]') else [value]:
+    print(item)
+'''
+
+
+class WifiTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        work = Path(tmp.name)
+        config, savedir = work / 'config', work / 'uci-save'
         config.mkdir()
-        uci = self.work / 'uci'
-        uci.write_text(r'''#!/usr/bin/env python3
-import os, shlex, sys
-from pathlib import Path
-path=Path(os.environ['UCI_CONFIG_DIR'])/'wireless'
-args=sys.argv[1:]
-if args and args[0]=='-q': args=args[1:]
-if args[0]=='show':
-    for line in path.read_text().splitlines():
-        fields=shlex.split(line)
-        if len(fields)==3 and fields[0]=='config': print('wireless.'+fields[2]+'='+fields[1])
-        elif len(fields)==3 and fields[0]=='option': print("wireless."+fields[1]+"='"+fields[2]+"'")
-elif args[0]=='get':
-    key=args[1].split('.')
-    section,option=key[1],key[2] if len(key)>2 else None
-    lines=path.read_text().splitlines()
-    current=None
-    for line in lines:
-        fields=shlex.split(line)
-        if fields and fields[0]=='config':
-            current=fields[2]
-            if current==section and option is None:
-                print(fields[1]); raise SystemExit(0)
-        elif fields and fields[0]=='option' and current==section and fields[1]==option:
-            print(fields[2]); raise SystemExit(0)
-    raise SystemExit(1)
-elif args[0] in ('set','add_list','delete'):
-    key,value=(args[1].split('=',1)+[''])[:2] if args[0]!='delete' else (args[1],'')
-    parts=key.split('.'); section,option=parts[1],parts[2]
-    lines=path.read_text().splitlines(); out=[]; current=None; done=False
-    for line in lines:
-        fields=shlex.split(line)
-        if fields and fields[0]=='config':
-            current=fields[2]
-        if current==section and len(fields)>=3 and fields[0] in ('option','list') and fields[1]==option:
-            if args[0]=='add_list': out.append("\tlist "+option+" "+shlex.quote(value)); done=True; continue
-            if args[0]=='set': out.append("\toption "+option+" "+shlex.quote(value)); done=True; continue
-            continue
-        out.append(line)
-    if not done and args[0] in ('set','add_list'):
-        index=max(i for i,line in enumerate(out)
-                  if line.startswith('config ') and shlex.split(line)[2]==section)
-        out.insert(index+1,"\toption "+option+" "+shlex.quote(value))
-    path.write_text('\n'.join(out)+'\n')
-elif args[0]=='commit': pass
-else: raise SystemExit(2)
-''')
-        uci.chmod(0o755)
-        (self.work / 'flock').write_text('#!/bin/sh\nexec /usr/bin/flock "$@"\n')
-        (self.work / 'flock').chmod(0o755)
-        wifi = self.work / 'wifi'
-        wifi.write_text('''#!/bin/sh
-case "$1" in
-  config)
-    n=$(cat "$WIFI_COUNT" 2>/dev/null || echo 0)
-    n=$((n + 1))
-    echo "$n" > "$WIFI_COUNT"
-    if [ "$n" -eq 1 ]; then
-      cat > "$UCI_CONFIG_DIR/wireless" <<'EOF'
-config wifi-device 'radio0'
- option band '2g'
-config wifi-iface 'default_radio0'
- option device 'radio0'
- option mode 'ap'
- option ssid 'OpenWrt'
- option encryption 'none'
-EOF
-    elif ! grep -q radio1 "$UCI_CONFIG_DIR/wireless"; then
-      cat >> "$UCI_CONFIG_DIR/wireless" <<'EOF'
-config wifi-device 'radio1'
- option band '5g'
-config wifi-iface 'default_radio1'
- option device 'radio1'
- option mode 'ap'
- option ssid 'OpenWrt'
- option encryption 'none'
-EOF
-    fi
-    ;;
-  up) exit 0 ;;
-esac
-''')
-        wifi.chmod(0o755)
-        (config / '.ax1800-wifi-pending').touch()
-        count = self.work / 'wifi-count'
-        (self.work / 'sleep').write_text('#!/bin/sh\nexit 0\n')
-        (self.work / 'sleep').chmod(0o755)
-        (self.work / 'logger').write_text('#!/bin/sh\nexit 0\n')
-        (self.work / 'logger').chmod(0o755)
-        env = dict(os.environ, PATH=f"{self.work}:{os.environ['PATH']}", UCI_CONFIG_DIR=str(config),
-                   AX1800_CONFIG_DIR=str(config), AX1800_LOCK=str(self.work / 'wifi.lock'),
-                   WIFI_COUNT=str(count))
-        pending = subprocess.run(['sh', WIFI_GUARD], env=env, capture_output=True, text=True)
-        self.assertEqual(pending.returncode, 1, pending.stdout + pending.stderr)
-        self.assertTrue((config / '.ax1800-wifi-pending').exists())
-        retry = subprocess.run(['sh', WIFI_GUARD, 'retry'], env=env, capture_output=True, text=True)
-        self.assertEqual(retry.returncode, 0, retry.stdout + retry.stderr)
-        result = subprocess.check_output([uci, '-q', 'get', 'wireless.default_radio1.ssid'],
-                                         env=env, text=True).strip()
-        self.assertEqual(result, 'CLI')
-        self.assertFalse((config / '.ax1800-wifi-pending').exists())
+        savedir.mkdir()
+        self.wireless = config / 'wireless'
+        self.pending = config / '.ax1800-wifi-pending'
+        self.pending.touch()
+        self.report = work / 'root/ax1800-wifi.txt'
+        self.defaults = work / 'defaults.json'
+        self.settings = json.loads((ROOT / 'ax1800/config/defaults.json').read_text())
+        wifi = self.settings['wifi']
+        wifi.update(ssid_prefix='LabWiFi', pmf='2')
+        wifi['band_2g']['channels'] = [11]
+        wifi['band_5g']['channels'] = [149, 161]
+        self.defaults.write_text(json.dumps(self.settings))
+        self.env = dict(os.environ, PATH=f"{work}:{os.environ['PATH']}", TMPDIR=str(work),
+                        UCI_SAVEDIR=str(savedir), AX1800_CONFIG_DIR=str(config),
+                        AX1800_LOCK=str(work / 'wifi.lock'), AX1800_ROOT_DIR=str(self.report.parent),
+                        AX1800_DEFAULTS_FILE=str(self.defaults))
+        for name in ('wifi', 'logger', 'sleep'):
+            (work / name).symlink_to('/bin/true')
+        (work / 'uci').write_text(WIFI_UCI)
+        (work / 'uci').chmod(0o755)
+        if os.environ.get('AX1800_TEST_REAL_JSONFILTER'):
+            (work / 'jsonfilter').symlink_to(Path(os.environ['AX1800_TEST_REAL_JSONFILTER']).resolve())
+        else:
+            (work / 'jsonfilter').write_text(WIFI_JSONFILTER)
+            (work / 'jsonfilter').chmod(0o755)
+
+    def add_radio(self, number, custom=False):
+        radio = f'radio{number}'
+        with self.wireless.open('a') as config:
+            print('config wifi-device', radio, file=config)
+            print('option band', ('2g', '5g')[number], file=config)
+            print('option disabled', int(not custom), file=config)
+            print('config wifi-iface default_' + radio, file=config)
+            print('option device', radio, file=config)
+            print('option mode ap', file=config)
+            if custom:
+                print('option ssid MyExistingWiFi\noption encryption psk2\noption key example-only', file=config)
+            else:
+                print('option ssid OpenWrt\noption encryption none', file=config)
+            print('option disabled', int(not custom), file=config)
+
+    def provision(self, *args, expected=0, **env):
+        result = subprocess.run(['sh', WIFI_GUARD, *args], env={**self.env, **env}, capture_output=True)
+        self.assertEqual(result.returncode, expected)
+        self.assertEqual(self.pending.exists(), expected != 0)
+
+    def check_radio(self, number):
+        # Read the committed file directly. A staged value can survive a missing commit.
+        sections = {}
+        for line in self.wireless.read_text().splitlines():
+            if not line.strip():
+                continue
+            kind, name, value = shlex.split(line)
+            if kind == 'config':
+                section = sections[value] = {}
+            elif kind == 'list':
+                section.setdefault(name, []).append(value)
+            else:
+                section[name] = value
+        radio = sections[f'radio{number}']
+        iface = sections[f'default_radio{number}']
+        self.assertEqual(radio['channels'], (['11'], ['149', '161'])[number])
+        self.assertEqual(radio['htmode'], ('HE20', 'HE80')[number])
+        self.assertEqual(radio['disabled'], '0')
+        self.assertEqual(iface['disabled'], '0')
+        self.assertEqual(iface['ieee80211w'], '2')
+        self.assertEqual(iface['encryption'], 'sae-mixed')
+        self.assertEqual(self.report.stat().st_mode & 0o777, 0o600)
+        self.assertTrue(re.fullmatch(r'LabWiFi-[0-9A-F]{6}', iface['ssid']))
+        self.assertTrue(re.fullmatch(r'[0-9a-f]{32}', iface['key']))
+        self.assertTrue(self.report.read_text().splitlines() == [
+            f"Wi-Fi SSID: {iface['ssid']}", f"Wi-Fi password: {iface['key']}"])
+
+    def test_wifi_delayed_5g(self):
+        self.add_radio(0)
+        self.provision(expected=1)
+        self.check_radio(0)
+        first_report = self.report.read_bytes()
+        self.add_radio(1)
+        self.provision('retry')
+        self.assertTrue(self.report.read_bytes() == first_report)
+        self.check_radio(0)
+        self.check_radio(1)
+
+    def test_wifi_preserves_custom_aps(self):
+        for number in (0, 1):
+            self.add_radio(number, custom=True)
+        original = self.wireless.read_bytes()
+        self.provision()
+        self.assertTrue(self.wireless.read_bytes() == original)
+        self.assertFalse(self.report.exists())
+
+    def check_retry(self, **env):
+        for number in (0, 1):
+            self.add_radio(number)
+        disabled = self.wireless.read_bytes()
+        self.provision(expected=1, **env)
+        self.assertTrue(self.wireless.read_bytes() == disabled)
+        # The normal boot-time commit must have no partial changes to apply.
+        delta = Path(self.env['UCI_SAVEDIR']) / 'wireless'
+        self.assertFalse(delta.exists() and delta.stat().st_size)
+        self.defaults.write_text(json.dumps(self.settings))
+        self.provision('retry')
+        self.check_radio(0)
+        self.check_radio(1)
+
+    def test_wifi_missing_setting(self):
+        incomplete = json.loads(self.defaults.read_text())
+        del incomplete['wifi']['pmf']
+        self.defaults.write_text(json.dumps(incomplete))
+        self.check_retry()
+
+    def test_wifi_failed_key_write(self):
+        self.check_retry(FAIL_WIFI_KEY='1')

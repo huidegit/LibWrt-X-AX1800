@@ -6,6 +6,7 @@
 #
 # 前置：
 #   - 编译依赖已装齐（见 build.yml 的 apt 列表）
+#   - 通过环境变量 ROOT_PASSWORD 提供本次固件的初始管理密码
 #   - apk 签名私钥放在树根 private-key.pem（或用环境变量 APK_SIGNING_KEY_FILE 指路）；
 #     没有则现场生成——旧固件将不信任新源，能重刷就没关系
 #
@@ -26,6 +27,11 @@ exec 9>.ax1800-build.lock
 flock -n 9 || { echo '该目录已有构建进行中' >&2; exit 1; }
 rm -f .build-exit .build-ready
 trap 'echo $? > .build-exit' EXIT
+python3 -B ax1800/scripts/prepare-defaults.py --preflight
+# 不向 feeds、软件包或编译器导出密码。
+unset ax1800_password
+ax1800_password=$ROOT_PASSWORD
+unset ROOT_PASSWORD
 KS="${1:-12288}"
 case "$KS" in
 	6144|12288) ;;
@@ -227,7 +233,6 @@ echo "[+] CRLF 守卫通过（files/ 无残留 CR）"
 
 sh ax1800/scripts/prepare-build.sh "$KS"
 
-make defconfig
 echo "===== 生效的关键项 ====="
 grep -E '^CONFIG_(TARGET_qualcommax_ipq60xx_DEVICE_jdcloud_re-ss-01|PACKAGE_luci-theme-argon|PACKAGE_luci-app-store|PACKAGE_honk|PACKAGE_luci-app-honk|PACKAGE_tailscale|PACKAGE_luci-app-usteer|PACKAGE_kmod-nft-fullcone|KERNEL_DEBUG_INFO_BTF|KERNEL_XDP_SOCKETS|VERSION_REPO)' .config || true
 grep -q '^CONFIG_PACKAGE_luci-theme-argon=y$' .config \
@@ -265,32 +270,9 @@ fi
 echo "[+] DEFAULT 包降级检查通过（kmod 无降级）"
 
 # ---------- 3. 注入 root 密码（SHA-512 哈希，不落明文）----------
-step "3. 注入 root 密码哈希"
-# 可用环境变量 ROOT_PASSWORD 指定；不给则默认 root（刷机后请自行修改）。
-ROOT_PW="${ROOT_PASSWORD:-root}"
-ROOT_HASH=$(printf '%s\n' "$ROOT_PW" | openssl passwd -6 -stdin)
-case "$ROOT_HASH" in
-	'$6$'*) ;;
-	*) echo "[x] 生成密码哈希失败（openssl passwd -6）" >&2; exit 1 ;;
-esac
-	echo "$ROOT_HASH" | python3 -c "
-import sys
-h = sys.stdin.read().strip()
-p = 'files/etc/uci-defaults/99-ax1800'
-s = open(p, encoding='utf-8').read()
-assert '__ROOT_HASH__' in s, 'missing placeholder'
-open(p, 'w', encoding='utf-8').write(s.replace('__ROOT_HASH__', h))
-"
-if grep -q '__ROOT_HASH__' files/etc/uci-defaults/99-ax1800; then
-	echo "[x] 密码哈希注入失败，占位符还在" >&2
-	exit 1
-fi
-if [ "$ROOT_PW" = "root" ]; then
-	echo "[w] root 密码 = root（默认值，刷机后请立即修改；可用 ROOT_PASSWORD=xxx 重新构建）"
-else
-	echo "[+] root 密码已按 ROOT_PASSWORD 注入（仅哈希进固件）"
-fi
-unset ROOT_PW
+step "3. Render first-boot settings"
+ROOT_PASSWORD="$ax1800_password" python3 -B ax1800/scripts/prepare-defaults.py --install files
+unset ax1800_password
 
 # ---------- 4. 签名密钥 ----------
 step "4. apk 签名密钥"

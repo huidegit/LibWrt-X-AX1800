@@ -15,21 +15,25 @@ This repository maintains a device-specific firmware build for the JDCloud AX180
 
 Build from the source-tree root in WSL2 Ubuntu 22.04:
 
-```sh
+```bash
 git clone --filter=blob:none --single-branch -b 25.12-nss \
   https://github.com/huidegit/LibWrt-X-AX1800.git LibWrt-X-AX1800
 cd LibWrt-X-AX1800
+IFS= read -rsp 'Initial firmware root password ' ROOT_PASSWORD
+printf '\n'
+export ROOT_PASSWORD
 sh ax1800/scripts/local-build.sh 12288  # 12M, includes honk
 # Use 6144 for the 6M layout; honk is omitted there.
+unset ROOT_PASSWORD
 ```
 
-The script locks feed revisions and validates the generated factory and sysupgrade images. Local artifacts are written to `bin/ax1800-release/`; local builds do not publish a release. A persistent APK signing key is required if devices must keep trusting the same private package repository across releases. Configure `ROOT_PASSWORD` before building; without it, the image uses the project default `root` password, which must be changed immediately after first login.
+The script locks feed revisions and validates the generated factory and sysupgrade images. Local artifacts are written to `bin/ax1800-release/`; GitHub Actions automatically publishes a release and APK repository after a successful default-branch build. A persistent APK signing key is required if devices must keep trusting the same private package repository across releases. Set a non-empty, single-line `ROOT_PASSWORD` before building. Devices from the same image share that initial root password; use a deployment-specific value and change it after first login. The build fails if it is missing, and only its SHA-512 crypt hash is embedded in the firmware.
 
-See the [Chinese build and operations manual](ax1800/README.md) for environment details, upgrades, package sources, and troubleshooting. Hardware layout records are in [device-partitions.md](ax1800/device-partitions.md), and package guidance is in [plugin-catalog.md](ax1800/plugin-catalog.md).
+See the [Chinese build and operations manual](ax1800/README.md) for environment details, upgrades, package sources, and troubleshooting. Hardware layout records are in [device-partitions.md](ax1800/device-partitions.md), package guidance is in [plugin-catalog.md](ax1800/plugin-catalog.md), and same-model configuration comparisons are in [config-comparison.md](ax1800/config-comparison.md).
 
 ## CI and releases
 
-Pull requests run the quick check. Relevant changes pushed to `25.12-nss` run the default 12M verification build; they do not publish firmware. A maintainer can manually select `6144`, `12288`, or `both` in **Build AX1800**. A formal release requires a single layout, the explicit `publish` option, and a stable `APK_SIGNING_KEY` repository secret. Markdown-only changes do not start a firmware build. Upstream synchronization is manual; scheduled synchronization remains disabled.
+Pull requests run the quick check. Relevant changes pushed to `25.12-nss` build, validate, and automatically publish the default 12M firmware and APK source. A maintainer can manually select `6144`, `12288`, or `both`, and override the hostname, LAN address, and Wi-Fi SSID prefix in **Build AX1800**. A manual formal release requires a single layout, the explicit `publish` option, and a stable `APK_SIGNING_KEY` repository secret. Markdown-only changes do not start a firmware build. Upstream synchronization is manual; scheduled synchronization remains disabled.
 
 ## Flashing
 

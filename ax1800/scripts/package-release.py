@@ -54,6 +54,7 @@ def package(work, manifest):
     changes = git('log', '-40', '--format=- %h %s', f'{prev}..{upstream}', '--',
                   'target', 'package', 'include', 'config', 'toolchain', 'scripts')
     urls = Path('files/etc/apk/repositories.d/00-ax1800.list').read_text().splitlines()
+    lan_ip = json.loads(Path('files/etc/ax1800/defaults.json').read_text(encoding='utf-8'))['lan_ip']
     honk = '内置 honk（BTF）' if ks == '12288' else '不含 honk（6M 分区）'
     notes = f'''## AX1800 Pro · {layout} 布局（{ks}k）
 - 仅适用 {layout} 分区表。不同布局不能互刷。
@@ -70,6 +71,10 @@ def package(work, manifest):
 ## 固件内置 APK 源
 - {urls[0]}
 - {urls[1]}
+
+## 首次登录
+- LuCI 默认地址为 `https://{lan_ip}`。同一镜像的设备共用初始 root 密码，首次登录后请修改。
+- 首次启动后通过有线 SSH 登录，运行 `cat /root/ax1800-wifi.txt` 查看该设备随机生成的 Wi-Fi 凭据。
 
 ## 上游更新（自上次发布，最多 40 条）
 {changes or '- 上游目标目录没有新提交'}

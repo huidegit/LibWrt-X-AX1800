@@ -20,7 +20,8 @@
 - NSS 网络加速、ath11k 无线及设备专用软件包。
 - OpenClash；12M 布局额外包含 honk。两类透明代理不要同时接管流量。
 - 双频无线首启配置、延迟 radio 重试，并保留已有的自定义无线设置。
-- Tailscale 接口和防火墙首启迁移。
+- 每台设备独立生成无线凭据，并在保留配置升级时继续使用。
+- Tailscale 接口首启迁移；服务默认关闭，关闭时不新增 LAN/WAN 转发规则。
 - 固件元数据、镜像内容、内核 ABI 和 APK 模块索引校验。
 - `ax1800-status` 只读设备诊断命令。
 
@@ -28,18 +29,22 @@
 
 在 WSL2 Ubuntu 22.04 的源码树根目录运行。首次构建需要稳定网络、足够内存和磁盘空间；建议给构建环境预留约 60 GiB 磁盘。
 
-```sh
+```bash
 git clone --filter=blob:none --single-branch -b 25.12-nss \
   https://github.com/huidegit/LibWrt-X-AX1800.git LibWrt-X-AX1800
 cd LibWrt-X-AX1800
 
+IFS= read -rsp '请输入固件初始 root 密码 ' ROOT_PASSWORD
+printf '\n'
+export ROOT_PASSWORD
 sh ax1800/scripts/local-build.sh 12288  # 12M，包含 honk
 # 或：sh ax1800/scripts/local-build.sh 6144  # 6M，不含 honk
+unset ROOT_PASSWORD
 ```
 
-脚本会锁定 feeds 提交、生成本轮构建标记、编译两种镜像所需内容并检查镜像。私有 APK 签名密钥应放在仓库根目录 `private-key.pem`，或通过 `APK_SIGNING_KEY_FILE` 指定；缺少密钥时本地脚本会生成临时密钥，后续设备更新将无法信任使用其他密钥签名的软件源。设置 `ROOT_PASSWORD` 可为构建固件指定 root 密码；未设置时工程使用 `root`，首次登录后必须立即修改。
+脚本会锁定 feeds 提交、生成本轮构建标记、编译两种镜像所需内容并检查镜像。私有 APK 签名密钥应放在仓库根目录 `private-key.pem`，或通过 `APK_SIGNING_KEY_FILE` 指定；缺少密钥时本地脚本会生成临时密钥，后续设备更新将无法信任使用其他密钥签名的软件源。构建必须设置非空、单行的 `ROOT_PASSWORD`；脚本只把 SHA-512 crypt 哈希注入固件，不保存或打印明文。同一镜像的设备共用初始 root 密码；请为发布设置专用密码，并在首次登录后修改。GitHub Actions 构建需配置同名 Secret。
 
-本地构建产物位于 `bin/ax1800-release/`。构建不会自动发布 Release 或 APK 源。正式发布步骤和 CI 行为见[构建、刷写与运维手册](ax1800/README.md)。
+本地构建产物位于 `bin/ax1800-release/`。GitHub Actions 默认分支推送构建通过后会自动发布 Release 和 APK 源；本地构建用于生成并检查产物。正式发布行为见[构建、刷写与运维手册](ax1800/README.md)。
 
 ## GitHub Actions
 
@@ -69,6 +74,7 @@ sh ax1800/scripts/local-build.sh 12288  # 12M，包含 honk
 
 - [构建、刷写与运维手册](ax1800/README.md)
 - [设备硬件与分区记录](ax1800/device-partitions.md)
+- [同型号配置对比与默认值建议](ax1800/config-comparison.md)
 - [插件清单与资源注意事项](ax1800/plugin-catalog.md)
 - [English overview](README-en.md)
 
