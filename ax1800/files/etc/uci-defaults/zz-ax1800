@@ -1,8 +1,0 @@
-#!/bin/sh
-# 网络和语言只在 99-ax1800 中初始化。这里只处理安装 LuCI 插件后的菜单标题。
-menu=/usr/share/luci/menu.d/luci-app-usteer.json
-if [ -f "$menu" ] && grep -q '"title": "Usteer"' "$menu"; then
-	sed -i 's/"title": "Usteer"/"title": "无线漫游"/' "$menu" || exit 1
-	rm -f /tmp/luci-indexcache* 2>/dev/null
-fi
-exit 0

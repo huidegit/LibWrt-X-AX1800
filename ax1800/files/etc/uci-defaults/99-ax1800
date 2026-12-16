@@ -38,13 +38,11 @@ set_service() {
 }
 
 # 由系统按正常顺序启动服务，避免在网络配置写完前重启守护进程。
-set_service tailscale || exit 1
 set_service openclash || exit 1
 set_service honk || exit 1
 set_service samba4 samba || exit 1
 set_service miniupnpd upnp || exit 1
 set_service sqm || exit 1
-set_service usteer || exit 1
 
 hostname=$(defaults hostname) || exit 1
 lan_ip=$(defaults lan_ip) || exit 1
@@ -117,5 +115,5 @@ done
 
 touch /etc/config/.ax1800-wifi-pending || exit 1
 touch "$MARK" || exit 1
-echo '[ax1800] 基础配置已完成，Tailscale 迁移与无线初始化独立执行'
+echo '[ax1800] 基础配置已完成，无线初始化独立执行'
 exit 0

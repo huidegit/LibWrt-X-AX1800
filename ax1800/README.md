@@ -12,7 +12,7 @@
 | `config/kernel-nss.config`、`config/kernel-dae.config`、`config/no-honk-6144.config` | NSS、12M honk 能力及 6M 覆盖配置 |
 | `config/feeds.lock.json` | 构建所用 feed 的完整提交号 |
 | `config/repos.config`、`config/apk-repo.config` | APK 运行时源和签名配置 |
-| `files/etc/uci-defaults/` | 首启网络、密码、Tailscale、无线等配置 |
+| `files/etc/uci-defaults/` | 首启网络、密码、无线等配置 |
 | `files/lib/upgrade/zz-ax1800.sh` | sysupgrade 前固件布局与文件边界检查 |
 | `files/usr/libexec/ax1800-wifi` | 幂等无线配置及缺失 radio 重试 |
 | `files/usr/sbin/ax1800-status` | 只读状态诊断命令 |
@@ -88,7 +88,7 @@ python3 verify-firmware.py <固件镜像.bin>
 - 构建时必须提供非空的 `ROOT_PASSWORD`。同一镜像的设备共用该初始 root 密码，首次登录后建议修改。LuCI 默认地址为 `https://192.168.1.1`，如果构建时自定义了 LAN 地址，请使用发布说明中的地址。证书为自签时浏览器会提示信任确认。
 - 首次刷入后先用网线 SSH 登录路由器，运行 `cat /root/ax1800-wifi.txt` 查看本机随机生成的无线名称和密码，再连接 Wi-Fi。这个文件和凭据会在保留配置升级时保存。
 - IPv6 使用 WAN DHCPv6/前缀委派和 LAN `/60`，RA 只有在上游提供可用公网前缀时才通告默认路由。首启也设置 24 小时 DHCP 租期、8000 项 DNS 缓存、256 MiB LZO ZRAM 和 256 KiB 系统日志。
-- 全锥 IPv4 NAT、Argon 主题和时区由首启配置设置。uSteer 自启动；Tailscale、OpenClash、honk、Samba、UPnP 和 SQM 默认不自启动。已有安装升级时保留 Tailscale 原有启用状态。
+- 全锥 IPv4 NAT、Argon 主题和时区由首启配置设置。OpenClash、honk、Samba、UPnP 和 SQM 默认不自启动。
 
 ### 4.2 无线配置
 
@@ -96,17 +96,11 @@ python3 verify-firmware.py <固件镜像.bin>
 
 若某个频段尚未就绪，检查 `iw dev`、`logread` 和 `/etc/config/.ax1800-wifi-pending`。不要删除无线配置或重置设备来处理暂时的 radio 延迟。
 
-### 4.3 Tailscale 与代理
+### 4.3 WireGuard 与代理
 
-首启脚本会为 `tailscale0` 补齐网络接口，同时保留已有自定义项。Tailscale 默认关闭，也不预建 LAN/WAN 转发；准备启用子网路由时，在防火墙中按需配置转发，再于 SSH 中授权：
+固件内置 `luci-proto-wireguard`、`wireguard-tools` 和 `kmod-wireguard`，可直接在 LuCI「网络 → 接口 → 添加新接口」中选择 **WireGuard VPN** 协议配置，配合自带 DDNS 即可利用公网 IPv6 直连回家。
 
-```sh
-/etc/init.d/tailscale enable
-/etc/init.d/tailscale start
-tailscale up --advertise-routes=192.168.1.0/24 --accept-routes --accept-dns=false
-```
-
-子网路由是否生效还需在 Tailscale 管理界面审批。不要在没有明确需求时同时启用多个透明代理。12M 固件中的 honk 默认不自动启动；先写好配置再启用服务。honk、OpenClash 和 dae 等会竞争流量接管点，不能默认并行工作。
+不要在没有明确需求时同时启用多个透明代理。12M 固件中的 honk 默认不自动启动；先写好配置再启用服务。honk、OpenClash 和 dae 等会竞争流量接管点，不能默认并行工作。
 
 ### 4.4 设备诊断
 
@@ -114,7 +108,7 @@ tailscale up --advertise-routes=192.168.1.0/24 --accept-routes --accept-dns=fals
 ax1800-status
 ```
 
-该命令只读显示系统、分区、内存、温度、NSS/ECM、UDP GRO 和 Wi-Fi 状态。ECM 调试计数需要 debugfs 已挂载；缺少驱动、工具或无线设备时，相关字段可能显示不可用。
+该命令只读显示系统、分区、内存、温度、NSS/ECM、WireGuard 和 Wi-Fi 状态。ECM 调试计数需要 debugfs 已挂载；缺少驱动、工具或无线设备时，相关字段可能显示不可用。
 
 ## 5. APK 软件源与包管理
 

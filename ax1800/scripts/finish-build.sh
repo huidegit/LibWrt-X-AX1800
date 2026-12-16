@@ -21,8 +21,8 @@ if [ "$KS" = 6144 ]; then
 		fi
 	done
 fi
-for p in luci-theme-argon luci-app-store luci-app-openclash luci-app-usteer \
-         $HONK_PKGS tailscale luci-ssl \
+for p in luci-theme-argon luci-app-store luci-app-openclash \
+         $HONK_PKGS luci-proto-wireguard wireguard-tools kmod-wireguard luci-ssl \
          luci-app-autoreboot luci-app-samba4 luci-app-diskman \
          iw-full \
          kmod-nft-fullcone kmod-veth kmod-sched-bpf kmod-nft-queue kmod-nfnetlink-queue \

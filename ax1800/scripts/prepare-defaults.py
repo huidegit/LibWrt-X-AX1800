@@ -12,7 +12,7 @@ import subprocess
 
 SOURCE = Path('ax1800/config/defaults.json')
 WIFI_GENERATOR = Path('package/network/config/wifi-scripts/files/lib/wifi/mac80211.uc')
-SERVICES = {'usteer', 'tailscale', 'openclash', 'honk', 'samba', 'upnp', 'sqm'}
+SERVICES = {'openclash', 'honk', 'samba', 'upnp', 'sqm'}
 
 
 def require(condition, message):

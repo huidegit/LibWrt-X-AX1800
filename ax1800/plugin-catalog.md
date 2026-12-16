@@ -24,11 +24,10 @@
 
 | 状态 | 软件包 | 用途与提示 |
 |---|---|---|
-| ✓ 6M/12M | `luci-app-usteer` | 802.11k/v 漫游和频段引导；效果取决于客户端支持与现场配置。 |
 | ✓ 6M/12M | `iw-full` | 无线接口和客户端状态诊断。 |
 | ✓ 6M/12M | `luci-app-ddns` 及 Aliyun、Cloudflare、DNSPod 脚本 | 动态域名配置；发布商凭据应限制权限并妥善保管。 |
 | ✓ 6M/12M | `luci-app-sqm`、`sqm-scripts-nss` | NSS 相关队列管理配置。缺少 NSS qdisc 模块或脚本时不要改用通用软件 SQM，避免流量离开 NSS 快速路径。 |
-| ✓ 6M/12M | `luci-app-upnp`、`luci-app-wol`、`luci-app-wifihistory` | 端口映射、网络唤醒和无线连接历史。仅在需要时开启端口映射服务。 |
+| ✓ 6M/12M | `luci-app-upnp`、`luci-app-wifihistory` | 端口映射和无线连接历史。仅在需要时开启端口映射服务。 |
 | ✓ 6M/12M | `kmod-nft-fullcone`、`nftables` | 防火墙及全锥 NAT 相关组件。 |
 | ○ | `luci-app-adblock-fast`、`luci-app-adguardhome`、`luci-app-smartdns`、`https-dns-proxy` | DNS 过滤或转发；检查与代理的 DNS 接管是否冲突，并观察内存占用。 |
 | ○ | `luci-app-mwan3`、`luci-app-pbr`、`luci-app-acme` | 多 WAN、策略路由或证书管理；按需添加并检查相应路由/防火墙规则。 |
@@ -48,8 +47,8 @@
 
 | 状态 | 软件包 | 用途与提示 |
 |---|---|---|
-| ✓ 6M/12M | `tailscale`、`ca-bundle` | 内置 Tailscale 客户端；首启配置准备 `tailscale0` 网络接口。服务默认关闭，也不会默认添加 LAN/WAN 转发规则；登录授权、子网路由和防火墙转发按需配置。 |
-| ○ | `luci-proto-wireguard`、`wireguard-tools`、`kmod-wireguard` | 需要独立 WireGuard 配置时，先确认模块 ABI 与固件匹配。 |
+| ✓ 6M/12M | `luci-proto-wireguard`、`wireguard-tools`、`kmod-wireguard` | 内核态 WireGuard VPN，原生集成于 LuCI「网络 → 接口」，配合 DDNS 可通过公网 IPv6 直连。 |
+| ○ | `tailscale` | 官方 Tailscale 客户端；已从默认固件移除，按需可从官方源补装。 |
 | ○ | `luci-app-zerotier`、`luci-app-openvpn`、`frpc`、`cloudflared` | 其他 VPN 或内网接入方式；只开放必要的管理入口。 |
 
 ## 5. 系统与维护

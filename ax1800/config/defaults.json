@@ -9,8 +9,6 @@
   "zram_comp_algo": "lzo",
   "log_size_kib": 256,
   "services": {
-    "usteer_enabled": "1",
-    "tailscale_enabled": "0",
     "openclash_enabled": "0",
     "honk_enabled": "0",
     "samba_enabled": "0",

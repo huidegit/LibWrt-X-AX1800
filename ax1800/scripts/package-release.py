@@ -61,7 +61,7 @@ def package(work, manifest):
 - 源码 `{commit}`，已合入上游 `{upstream}`
 - 内核 ABI `{abi}`，FIT {fit} 字节，{len(packages)} 个软件包
 - 模块源含 {len(report['indexed'])} 个模块，缺少 {len(report['missing_optional'])} 个可选模块，详见 `kmods.json`
-- {honk}，内置 OpenClash 和 Tailscale
+- {honk}，内置 OpenClash 和 WireGuard
 
 ## 刷前校验
 - 先运行 `sha256sum -c sha256sums --ignore-missing`，确认要刷写的文件显示 OK。

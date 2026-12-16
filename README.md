@@ -21,7 +21,7 @@
 - OpenClash；12M 布局额外包含 honk。两类透明代理不要同时接管流量。
 - 双频无线首启配置、延迟 radio 重试，并保留已有的自定义无线设置。
 - 每台设备独立生成无线凭据，并在保留配置升级时继续使用。
-- Tailscale 接口首启迁移；服务默认关闭，关闭时不新增 LAN/WAN 转发规则。
+- 内置 WireGuard（`luci-proto-wireguard`、`wireguard-tools`、`kmod-wireguard`），可在 LuCI「网络 → 接口」直接配置。
 - 固件元数据、镜像内容、内核 ABI 和 APK 模块索引校验。
 - `ax1800-status` 只读设备诊断命令。
 
@@ -68,7 +68,7 @@ unset ROOT_PASSWORD
 
 4. 首次刷机或切换 6M/12M 布局时，按设备档案中的 U-Boot 流程操作；只有同布局的常规升级才使用 sysupgrade。
 
-校验失败时不要刷写，也不要使用 `sysupgrade -F`。更详细的无线、Tailscale、honk、APK 和排障说明见[运维手册](ax1800/README.md)。
+校验失败时不要刷写，也不要使用 `sysupgrade -F`。更详细的无线、WireGuard、honk、APK 和排障说明见[运维手册](ax1800/README.md)。
 
 ## 文档
 

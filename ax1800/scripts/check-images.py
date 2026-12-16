@@ -69,14 +69,13 @@ def check_pair(factory, size, upgrade, limit, root):
 
 def check_root(root, ks, tag):
     files = set(subprocess.check_output(['unsquashfs', '-l', root], text=True).splitlines())
-    required = ['etc/ax1800/defaults.json', 'etc/rc.local', 'etc/hotplug.d/iface/99-ax1800-udpgro',
+    required = ['etc/ax1800/defaults.json', 'etc/rc.local',
                 'etc/uci-defaults/99-ax1800-wifi', 'etc/apk/repositories.d/00-ax1800.list',
                 'lib/upgrade/zz-ax1800.sh', 'lib/upgrade/keep.d/ax1800',
-                'lib/wifi/mac80211.uc',
+                'lib/wifi/mac80211.uc', 'lib/netifd/proto/wireguard.sh',
                 'usr/sbin/ax1800-status', 'usr/libexec/ax1800-wifi',
                 'etc/hotplug.d/ieee80211/99-ax1800-wifi',
-                'etc/init.d/tailscale', 'usr/sbin/tailscaled', 'etc/init.d/openclash',
-                'www/luci-static/argon']
+                'etc/init.d/openclash', 'www/luci-static/argon']
     required.extend(str(p.relative_to('ax1800/files')) for p in Path('ax1800/files/etc/uci-defaults').iterdir())
     if ks == '12288':
         required.extend(['etc/init.d/honk', 'usr/bin/honk-core'])

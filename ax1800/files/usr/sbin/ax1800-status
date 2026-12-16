@@ -47,14 +47,10 @@ for ip in ipv4 ipv6; do
 	count=$(value "/sys/kernel/debug/ecm/ecm_nss_$ip/accelerated_count")
 	echo "ECM NSS $ip 当前加速连接数 $count"
 done
-if [ -d /sys/class/net/tailscale0 ]; then echo 'tailscale0 已创建'; else echo '未发现 tailscale0'; fi
-for network in wan wan6; do
-	dev=$(ubus call "network.interface.$network" status 2>/dev/null | jsonfilter -e '@.device' 2>/dev/null)
-	[ -n "$dev" ] || dev=$(uci -q get "network.$network.device")
-	[ -n "$dev" ] && [ -d "/sys/class/net/$dev" ] || continue
-	features=$(ethtool -k "$dev" 2>/dev/null | awk '/^rx-udp-gro-forwarding:|^rx-gro-list:/ {printf "%s%s ",$1,$2}')
-	echo "$network ($dev) ${features:-GRO 状态不可用}"
-done
+if command -v wg >/dev/null 2>&1; then
+	wgif=$(wg show interfaces 2>/dev/null)
+	if [ -n "$wgif" ]; then echo "WireGuard 接口已启用: $wgif"; else echo 'WireGuard 尚未配置接口'; fi
+fi
 
 echo '无线'
 [ ! -f /etc/config/.ax1800-wifi-pending ] || echo '首次双频配置尚未完成'

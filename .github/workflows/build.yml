@@ -283,13 +283,13 @@ jobs:
           sh ax1800/scripts/prepare-build.sh "$KS"
 
           echo "===== 生效的关键项 ====="
-          grep -E '^CONFIG_(TARGET_qualcommax_ipq60xx_DEVICE_jdcloud_re-ss-01|PACKAGE_luci-theme-argon|PACKAGE_luci-app-store|PACKAGE_honk|PACKAGE_luci-app-honk|PACKAGE_tailscale|PACKAGE_luci-app-usteer|PACKAGE_luci-app-autoreboot|PACKAGE_kmod-nft-fullcone|KERNEL_DEBUG_INFO_BTF|KERNEL_XDP_SOCKETS|VERSION_REPO)' .config || true
+          grep -E '^CONFIG_(TARGET_qualcommax_ipq60xx_DEVICE_jdcloud_re-ss-01|PACKAGE_luci-theme-argon|PACKAGE_luci-app-store|PACKAGE_honk|PACKAGE_luci-app-honk|PACKAGE_luci-proto-wireguard|PACKAGE_luci-app-autoreboot|PACKAGE_kmod-nft-fullcone|KERNEL_DEBUG_INFO_BTF|KERNEL_XDP_SOCKETS|VERSION_REPO)' .config || true
           grep -q '^CONFIG_PACKAGE_luci-theme-argon=y$' .config \
             || { echo "::error::argon 3.x 没被选中（可能和 feed 里的包名冲突）"; exit 1; }
-          for s in $HONK_PKGS tailscale luci-app-openclash luci-ssl \
+          for s in $HONK_PKGS luci-proto-wireguard wireguard-tools kmod-wireguard luci-app-openclash luci-ssl \
                    kmod-veth kmod-sched-bpf kmod-nft-queue kmod-nfnetlink-queue; do
             grep -q "^CONFIG_PACKAGE_$s=y$" .config \
-              || { echo "::error::$s 没被选中（honk / Tailscale / OpenClash 依赖它）"; exit 1; }
+              || { echo "::error::$s 没被选中（honk / WireGuard / OpenClash 依赖它）"; exit 1; }
           done
           if grep -q '^CONFIG_PACKAGE_dnsmasq=y$' .config; then
             echo "::error::dnsmasq 与 dnsmasq-full 同时被选中"; exit 1
