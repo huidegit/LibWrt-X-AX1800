@@ -12,6 +12,7 @@
 | `config/kernel-nss.config`、`config/kernel-dae.config`、`config/no-honk-6144.config` | NSS、12M honk 能力及 6M 覆盖配置 |
 | `config/feeds.lock.json` | 构建所用 feed 的完整提交号 |
 | `config/repos.config`、`config/apk-repo.config` | APK 运行时源和签名配置 |
+| `files/etc/banner`、`files/etc/profile.d/99-ax1800-motd.sh` | 极简 `OpenWrt` 终端登录画面与实时状态行 |
 | `files/etc/uci-defaults/` | 首启网络、密码、无线等配置 |
 | `files/lib/upgrade/zz-ax1800.sh` | sysupgrade 前固件布局与文件边界检查 |
 | `files/usr/libexec/ax1800-wifi` | 幂等无线配置及缺失 radio 重试 |

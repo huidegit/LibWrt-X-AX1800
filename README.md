@@ -20,10 +20,11 @@
 - NSS 网络加速、ath11k 无线及设备专用软件包。
 - OpenClash；12M 布局额外包含 honk。两类透明代理不要同时接管流量。
 - 双频无线首启配置、延迟 radio 重试，并保留已有的自定义无线设置。
-- 每台设备独立生成无线凭据，并在保留配置升级时继续使用。
+- 默认主机名 `OpenWrt`、默认 Wi-Fi 名称 `CLI`，每台设备独立生成 32 位随机无线密码，并在保留配置升级时继续使用。
 - 内置 WireGuard（`luci-proto-wireguard`、`wireguard-tools`、`kmod-wireguard`），可在 LuCI「网络 → 接口」直接配置。
+- 内置 iStore、原生软件包管理（`luci-app-package-manager`）与轻量网页文件管理器（`luci-app-filemanager`）。
 - 固件元数据、镜像内容、内核 ABI 和 APK 模块索引校验。
-- `ax1800-status` 只读设备诊断命令。
+- `ax1800-status` 只读设备诊断命令，以及带实时状态行的极简 `OpenWrt` 终端登录画面。
 
 ## 本地构建
 
