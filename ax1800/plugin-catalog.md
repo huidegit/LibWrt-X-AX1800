@@ -58,8 +58,9 @@
 | ✓ 6M/12M | `luci-app-store`、`luci-lib-taskd`、`taskd`、`luci-lib-xterm` | iStore 界面及任务组件，由单独锁定的官方 iStore feed 构建。 |
 | ✓ 6M/12M | `luci-ssl`、`luci-theme-argon`、中文 LuCI 语言包 | HTTPS 管理、主题与语言界面。证书警告需按实际证书配置处理。 |
 | ✓ 6M/12M | `luci-app-ttyd`、`luci-app-commands` | 网页终端和自定义命令。不要暴露到不可信 WAN。 |
+| ✓ 6M/12M | `luci-app-package-manager`、`luci-app-filemanager` | OpenWrt 25.12 原生软件包管理页与轻量网页文件管理器（零 Go/Rust 依赖）。 |
 | ✓ 6M/12M | `luci-app-autoreboot`、`zram-swap`、`htop`、`nano` | 维护、压缩交换和常用命令行工具。 |
-| ○ | `luci-app-statistics`、`luci-app-watchcat`、`luci-app-package-manager` | 监控、链路恢复及图形化包管理；避免与现有自动重启策略冲突。 |
+| ○ | `luci-app-statistics`、`luci-app-watchcat` | 监控和链路恢复；避免与现有自动重启策略冲突。 |
 | ⚠ | `luci-app-dockerman` | 1 GiB 内存设备运行容器时资源可能紧张；须预留足够内存和持久存储。 |
 | ⚠ | `owut`、`luci-app-attendedsysupgrade` | 这类在线重构工具不会自动复刻本仓库的设备补丁、NSS 内核和 APK 源配置；不要用它生成的通用镜像替换本项目固件。 |
 
