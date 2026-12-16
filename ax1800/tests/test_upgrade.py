@@ -220,7 +220,7 @@ class WifiTest(unittest.TestCase):
         self.assertEqual(iface['ieee80211w'], '2')
         self.assertEqual(iface['encryption'], 'sae-mixed')
         self.assertEqual(self.report.stat().st_mode & 0o777, 0o600)
-        self.assertTrue(re.fullmatch(r'LabWiFi-[0-9A-F]{6}', iface['ssid']))
+        self.assertEqual(iface['ssid'], 'LabWiFi')
         self.assertTrue(re.fullmatch(r'[0-9a-f]{32}', iface['key']))
         self.assertTrue(self.report.read_text().splitlines() == [
             f"Wi-Fi SSID: {iface['ssid']}", f"Wi-Fi password: {iface['key']}"])

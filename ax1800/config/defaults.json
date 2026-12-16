@@ -1,5 +1,5 @@
 {
-  "hostname": "AX1800-Pro",
+  "hostname": "OpenWrt",
   "lan_ip": "192.168.1.1",
   "wan_protocol": "dhcp",
   "ipv6_enabled": "1",
@@ -17,7 +17,7 @@
   },
   "https_redirect": "1",
   "wifi": {
-    "ssid_prefix": "AX1800",
+    "ssid_prefix": "CLI",
     "country": "CN",
     "band_2g": {
       "htmode": "HE20",

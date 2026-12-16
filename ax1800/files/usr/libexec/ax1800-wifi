@@ -33,12 +33,11 @@ credentials() {
 		prefix=$(setting ssid_prefix) || return 1
 		case "$prefix" in ''|*[!A-Za-z0-9_-]*) return 1 ;; esac
 		[ "${#prefix}" -le 24 ] || return 1
-		suffix=$(hexdump -n 3 -v -e '1/1 "%02X"' /dev/urandom) || return 1
 		key=$(hexdump -n 16 -v -e '1/1 "%02x"' /dev/urandom) || return 1
-		[ "${#suffix}" -eq 6 ] && [ "${#key}" -eq 32 ] || return 1
+		[ "${#key}" -eq 32 ] || return 1
 		mkdir -p "$ROOT_DIR" || return 1
 		tmp=$(mktemp "$report.XXXXXX") || return 1
-		if ! printf 'Wi-Fi SSID: %s-%s\nWi-Fi password: %s\n' "$prefix" "$suffix" "$key" > "$tmp" ||
+		if ! printf 'Wi-Fi SSID: %s\nWi-Fi password: %s\n' "$prefix" "$key" > "$tmp" ||
 			! mv "$tmp" "$report"; then
 			rm -f "$tmp"
 			return 1
