@@ -1,13 +1,13 @@
 {
-  "_说明": "feed 钉子：必须写 40 位完整 SHA（GitHub 不支持按短 SHA fetch，短 SHA 会让钉子静默失效）。删除本文件即恢复浮动更新。基线 2026-12-16。",
+  "_说明": "feed 钉子：必须写 40 位完整 SHA（GitHub 不支持按短 SHA fetch，短 SHA 会让钉子静默失效）。删除本文件即恢复浮动更新。基线 2026-12-27。",
   "nss_packages": "f9cb6823d1f182990a3bf508af0999ce3f241305",
   "sqm_scripts_nss": "4b4ed8639229be5e70cf94b73cdf7dbc09e66d5d",
-  "packages": "8d87bed9f6714dfdafe807aedf63f0a35e36b8cc",
-  "luci": "f3a8385c9ed93ded6a6ed61ee481a08d6864dc99",
-  "routing": "bfe1c696846e6c5bf69df97d155f639879cf9729",
+  "packages": "d9d90fbce5d96da98e82d631cdc9601fca70882b",
+  "luci": "5dac2a419ba34bf1c300a7aa54e0afc09489515d",
+  "routing": "373928afa46e63cbe273d037397b7ba52a47fb23",
   "telephony": "c58ec5a6703966dcccb53d0919698c8aba3a9ef5",
   "video": "094bf58da6682f895255a35a84349a79dab4bf95",
   "istore": "a97ace34f2da358a015b094d326bba2697697f2e",
-  "argon": "a21343ea7f5817e7aaacdab27dc729864590c417",
+  "argon": "2480bac3c54b6dddcbef463b7bb106230deac9ae",
   "daeuniverse": "2feceaca37f9f54754a95a574a86220f508854ac"
 }
